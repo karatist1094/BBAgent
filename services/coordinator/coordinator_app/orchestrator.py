@@ -1,0 +1,1059 @@
+from __future__ import annotations
+
+import json
+import logging
+import re
+from typing import Any
+
+from pydantic import ValidationError
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from mx_projection import RUN_STATE
+from mx_projection import status_update as mx_status_update
+
+from .config import Settings
+from .models import OutboxEvent, PendingCommand, ProcessedEvent, RunRecord, StepRecord, utcnow
+from .observations import (
+    bank_result_to_observation,
+    draft_result_to_card,
+    rules_found_to_observation,
+)
+from .schemas import (
+    MVP_ALLOWED_ACTIONS,
+    KafkaEnvelope,
+    StepRequest,
+    make_envelope,
+    scrub_secrets,
+)
+
+logger = logging.getLogger(__name__)
+
+_SAFE_STEP_CHARS = re.compile(r"[^A-Za-z0-9._:/-]+")
+
+_BANK_READ_TO_COMMAND: dict[str, str] = {
+    "list_accounts": "Balance",
+    "get_balance": "Balance",
+    "get_transactions": "Transactions",
+    "find_counterparty": "FindCounterparty",
+    "calculate_forecast": "Forecast",
+    "get_payment_status": "PaymentStatus",
+}
+
+
+def _dumps(data: Any) -> str:
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def _loads_list(raw: str | None) -> list[dict[str, Any]]:
+    if not raw:
+        return []
+    parsed = json.loads(raw)
+    return parsed if isinstance(parsed, list) else []
+
+
+def _make_step_id(run_id: str, step_number: int) -> str:
+    safe = _SAFE_STEP_CHARS.sub("-", run_id).strip("-") or "run"
+    suffix = f"-s{step_number}"
+    max_prefix = 128 - len(suffix)
+    return f"{safe[:max_prefix]}{suffix}"
+
+
+def _make_obs_id(run: RunRecord, command_id: str, existing: list[dict[str, Any]]) -> str:
+    used = {item.get("id") for item in existing if isinstance(item, dict)}
+    safe_cmd = _SAFE_STEP_CHARS.sub("-", command_id).strip("-") or "cmd"
+    idx = len(existing) + 1
+    candidate = f"obs_{run.step_count}_{idx}_{safe_cmd}"[:64]
+    while candidate in used:
+        idx += 1
+        candidate = f"obs_{run.step_count}_{idx}_{safe_cmd}"[:64]
+    return candidate
+
+
+def _enqueue_outbox(
+    session: Session,
+    *,
+    topic: str,
+    event_type: str,
+    run_id: str,
+    trace_id: str,
+    payload: dict[str, Any],
+    causation_id: str | None = None,
+) -> dict[str, Any]:
+    envelope = make_envelope(
+        event_type=event_type,
+        run_id=run_id,
+        trace_id=trace_id,
+        causation_id=causation_id,
+        payload=payload,
+    )
+    session.add(
+        OutboxEvent(
+            event_id=envelope["event_id"],
+            topic=topic,
+            partition_key=run_id,
+            payload_json=_dumps(envelope),
+        )
+    )
+    return envelope
+
+
+def _emit_run_updated(
+    session: Session,
+    run: RunRecord,
+    *,
+    settings: Settings,
+    trace_id: str,
+    causation_id: str | None,
+    message: str | None = None,
+    card: dict[str, Any] | None = None,
+    rejection: str | None = None,
+    bank_result: dict[str, Any] | None = None,
+    payment_status: dict[str, Any] | None = None,
+) -> None:
+    run.version += 1
+    payload: dict[str, Any] = {
+        "version": run.version,
+        "state": run.state,
+    }
+    if message:
+        payload["message"] = message
+    if card is not None:
+        payload["card"] = card
+    if rejection:
+        payload["rejection"] = rejection
+    if bank_result is not None:
+        payload["bank_result"] = bank_result
+    if payment_status is not None:
+        payload["payment_status"] = payment_status
+
+    _enqueue_outbox(
+        session,
+        topic=settings.ui_events_topic,
+        event_type="RunUpdated",
+        run_id=run.run_id,
+        trace_id=trace_id,
+        causation_id=causation_id,
+        payload=payload,
+    )
+
+
+def _allowed_actions(settings: Settings) -> list[str]:
+    actions = list(MVP_ALLOWED_ACTIONS)
+    if settings.allow_cancel_draft_action:
+        actions.append("cancel_draft")
+    return actions
+
+
+def _enqueue_next_step(
+    session: Session,
+    run: RunRecord,
+    *,
+    settings: Settings,
+    trace_id: str,
+    causation_id: str | None,
+) -> str | None:
+    if run.step_count >= settings.max_steps_per_run:
+        run.state = "FAILED"
+        run.current_step_id = None
+        _emit_run_updated(
+            session,
+            run,
+            settings=settings,
+            trace_id=trace_id,
+            causation_id=causation_id,
+            rejection=f"Достигнут лимит шагов ({settings.max_steps_per_run}) для одного запуска.",
+        )
+        return None
+
+    run.step_count += 1
+    step_id = _make_step_id(run.run_id, run.step_count)
+    history = _loads_list(run.history_json)[-50:]
+    observations = _loads_list(run.observations_json)[-20:]
+
+    request_obj = StepRequest.model_validate(
+        scrub_secrets(
+            {
+                "schema_version": 1,
+                "run_id": run.run_id,
+                "step_id": step_id,
+                "trace_id": trace_id,
+                "message": run.active_message,
+                "history": history,
+                "observations": observations,
+                "allowed_actions": _allowed_actions(settings),
+            }
+        )
+    )
+
+    session.add(
+        StepRecord(
+            step_id=step_id,
+            run_id=run.run_id,
+            step_number=run.step_count,
+            trace_id=trace_id,
+            status="PENDING",
+            request_json=_dumps(request_obj.model_dump(exclude_none=True)),
+            celery_dispatched=False,
+        )
+    )
+    run.current_step_id = step_id
+    return step_id
+
+
+def _append_history(run: RunRecord, item: dict[str, Any]) -> None:
+    history = _loads_list(run.history_json)
+    history.append(scrub_secrets(item))
+    run.history_json = _dumps(history[-50:])
+
+
+def _append_observation(run: RunRecord, observation: dict[str, Any]) -> None:
+    observations = _loads_list(run.observations_json)
+    observations.append(scrub_secrets(observation))
+    run.observations_json = _dumps(observations[-20:])
+
+
+def _normalize_inbound_event(topic: str, raw_event: dict[str, Any], settings: Settings) -> dict[str, Any]:
+    if (
+        topic == settings.knowledge_events_topic
+        and "payload" not in raw_event
+        and raw_event.get("event_type") == "RulesFound"
+    ):
+        rules = raw_event.get("rules") or []
+        return {
+            "event_id": raw_event.get("event_id") or raw_event.get("command_id") or "kn-evt",
+            "type": "RulesFound",
+            "schema_version": 1,
+            "run_id": raw_event.get("run_id") or "unknown",
+            "trace_id": raw_event.get("trace_id") or "unknown",
+            "causation_id": raw_event.get("command_id") or raw_event.get("correlation_id"),
+            "timestamp": raw_event.get("occurred_at") or utcnow().isoformat(),
+            "payload": {
+                "command_id": raw_event.get("command_id"),
+                "status": "FOUND" if rules else "EMPTY",
+                "rules": rules,
+                "empty_reason": None if rules else (raw_event.get("reason") or "Правила не найдены"),
+            },
+        }
+    return raw_event
+
+
+def _handle_chat_submitted(
+    session: Session, envelope: KafkaEnvelope, settings: Settings
+) -> None:
+    payload = envelope.payload
+    message = str(payload.get("message", "")).strip()
+    owner_id = str(
+        payload.get("owner_id")
+        or payload.get("client_id")
+        or payload.get("actor_id")
+        or ""
+    ).strip()
+    if not message or not owner_id:
+        raise ValueError("ChatSubmitted missing message or owner_id")
+
+    run = session.get(RunRecord, envelope.run_id)
+    if run is None:
+        initial_history: list[dict[str, Any]] = []
+        initial_observations: list[dict[str, Any]] = []
+        continuation_id = payload.get("continuation_id")
+        if isinstance(continuation_id, str) and continuation_id.strip():
+            prev = session.get(RunRecord, continuation_id.strip())
+            if prev is not None and prev.owner_id == owner_id:
+                initial_history = _loads_list(prev.history_json)[-49:]
+                initial_observations = _loads_list(prev.observations_json)[-20:]
+
+        run = RunRecord(
+            run_id=envelope.run_id,
+            trace_id=envelope.trace_id,
+            owner_id=owner_id,
+            state="RUNNING",
+            version=0,
+            step_count=0,
+            active_message=message,
+            history_json=_dumps(initial_history),
+            observations_json=_dumps(initial_observations),
+        )
+        session.add(run)
+        session.flush()
+    else:
+        if run.owner_id != owner_id:
+            raise ValueError("Run owner mismatch")
+        if run.state != "WAITING_CLARIFICATION":
+            logger.info("Ignoring duplicate ChatSubmitted for run_id=%s state=%s", run.run_id, run.state)
+            return
+        run.state = "RUNNING"
+        run.trace_id = envelope.trace_id
+        run.active_message = message
+
+    _append_history(
+        run,
+        {
+            "role": "user",
+            "content": message,
+        },
+    )
+    step_id = _enqueue_next_step(
+        session,
+        run,
+        settings=settings,
+        trace_id=envelope.trace_id,
+        causation_id=envelope.event_id,
+    )
+    if step_id is not None:
+        _emit_run_updated(
+            session,
+            run,
+            settings=settings,
+            trace_id=envelope.trace_id,
+            causation_id=envelope.event_id,
+            message="Запрос принят в обработку",
+        )
+
+
+def _handle_payment_approved(
+    session: Session, envelope: KafkaEnvelope, settings: Settings
+) -> None:
+    payload = envelope.payload
+    run = session.get(RunRecord, envelope.run_id)
+    if run is None:
+        return
+    payment_id = payload.get("payment_id")
+    draft_version = payload.get("draft_version")
+    if run.payment_id != payment_id or run.draft_version != draft_version:
+        logger.info(
+            "Ignoring stale PaymentApproved run_id=%s payment_id=%s draft_version=%s",
+            run.run_id,
+            payment_id,
+            draft_version,
+        )
+        return
+    if run.payment_approved_json is not None:
+        existing = json.loads(run.payment_approved_json)
+        if existing.get("payment_id") == payment_id and existing.get("draft_version") == draft_version:
+            return
+
+    run.payment_approved_json = _dumps(scrub_secrets(payload))
+    _append_history(
+        run,
+        {
+            "role": "step",
+            "content": f"Подтверждение пользователя зафиксировано (decision_id={payload.get('decision_id')})",
+        },
+    )
+    if run.state == "WAITING_CONFIRMATION" and run.payment_state_version == 0:
+        run.state = "RUNNING"
+        _emit_run_updated(
+            session,
+            run,
+            settings=settings,
+            trace_id=envelope.trace_id,
+            causation_id=envelope.event_id,
+            message="Подтверждение получено, ожидаем статус банка",
+        )
+
+
+def _handle_edit_draft(
+    session: Session, envelope: KafkaEnvelope, settings: Settings
+) -> None:
+    payload = envelope.payload
+    run = session.get(RunRecord, envelope.run_id)
+    if run is None or run.state != "WAITING_CONFIRMATION":
+        return
+    payment_id = payload.get("payment_id")
+    draft_version = payload.get("draft_version")
+    if run.payment_id != payment_id or run.draft_version != draft_version:
+        return
+
+    changes = payload.get("changes")
+    if not isinstance(changes, dict):
+        purpose = payload.get("purpose")
+        if not isinstance(purpose, str) or not purpose.strip():
+            raise ValueError("EditDraft missing changes")
+        changes = {"purpose": purpose.strip()}
+
+    command_id = str(payload["command_id"])
+    if session.get(PendingCommand, command_id) is not None:
+        return
+
+    edit_payload = {
+        "command_id": command_id,
+        "owner_id": run.owner_id,
+        "payment_id": payment_id,
+        "draft_version": draft_version,
+        "changes": changes,
+    }
+    session.add(
+        PendingCommand(
+            command_id=command_id,
+            run_id=run.run_id,
+            step_id=None,
+            target_topic=settings.bank_commands_topic,
+            command_type="EditDraft",
+            status="PENDING",
+            payload_json=_dumps(edit_payload),
+        )
+    )
+    _enqueue_outbox(
+        session,
+        topic=settings.bank_commands_topic,
+        event_type="EditDraft",
+        run_id=run.run_id,
+        trace_id=envelope.trace_id,
+        causation_id=envelope.event_id,
+        payload=edit_payload,
+    )
+
+
+def _handle_cancel_draft(
+    session: Session, envelope: KafkaEnvelope, settings: Settings
+) -> None:
+    payload = envelope.payload
+    run = session.get(RunRecord, envelope.run_id)
+    if run is None or run.state not in ("WAITING_CONFIRMATION", "RUNNING"):
+        return
+    payment_id = payload.get("payment_id")
+    draft_version = payload.get("draft_version")
+    if run.payment_id != payment_id or run.draft_version != draft_version:
+        return
+
+    command_id = str(payload["command_id"])
+    if session.get(PendingCommand, command_id) is not None:
+        return
+
+    session.add(
+        PendingCommand(
+            command_id=command_id,
+            run_id=run.run_id,
+            step_id=None,
+            target_topic=settings.bank_commands_topic,
+            command_type="CancelDraft",
+            status="PENDING",
+        )
+    )
+    _enqueue_outbox(
+        session,
+        topic=settings.bank_commands_topic,
+        event_type="CancelDraft",
+        run_id=run.run_id,
+        trace_id=envelope.trace_id,
+        causation_id=envelope.event_id,
+        payload={
+            "command_id": command_id,
+            "owner_id": run.owner_id,
+            "payment_id": payment_id,
+            "draft_version": draft_version,
+        },
+    )
+
+
+def _handle_payment_status_requested(
+    session: Session, envelope: KafkaEnvelope, settings: Settings
+) -> None:
+    payload = envelope.payload
+    run = session.get(RunRecord, envelope.run_id)
+    if run is None:
+        return
+    payment_id = payload.get("payment_id") or run.payment_id
+    if not payment_id:
+        return
+
+    command_id = str(payload["command_id"])
+    if session.get(PendingCommand, command_id) is not None:
+        return
+
+    session.add(
+        PendingCommand(
+            command_id=command_id,
+            run_id=run.run_id,
+            step_id=None,
+            target_topic=settings.bank_commands_topic,
+            command_type="PaymentStatus",
+            status="PENDING",
+        )
+    )
+    _enqueue_outbox(
+        session,
+        topic=settings.bank_commands_topic,
+        event_type="PaymentStatus",
+        run_id=run.run_id,
+        trace_id=envelope.trace_id,
+        causation_id=envelope.event_id,
+        payload={
+            "command_id": command_id,
+            "owner_id": run.owner_id,
+            "payment_id": payment_id,
+        },
+    )
+
+
+def _handle_agent_decision(
+    session: Session, envelope: KafkaEnvelope, settings: Settings
+) -> None:
+    payload = envelope.payload
+    step_id = str(payload.get("step_id", ""))
+    action = str(payload.get("action", ""))
+    arguments = payload.get("arguments") or {}
+    evidence = payload.get("evidence") or []
+
+    run = session.get(RunRecord, envelope.run_id)
+    if run is None or run.state != "RUNNING" or run.current_step_id != step_id:
+        logger.info("Ignoring stale AgentDecision run_id=%s step_id=%s", envelope.run_id, step_id)
+        return
+
+    if action not in _allowed_actions(settings):
+        logger.warning("Rejected disallowed agent action=%s step_id=%s", action, step_id)
+        run.state = "FAILED"
+        run.current_step_id = None
+        _emit_run_updated(
+            session,
+            run,
+            settings=settings,
+            trace_id=envelope.trace_id,
+            causation_id=envelope.event_id,
+            rejection=f"Недопустимое действие агента: {action}",
+        )
+        return
+
+    step = session.get(StepRecord, step_id)
+    if step is not None:
+        step.status = "DECIDED"
+        if step.decision_json is None:
+            step.decision_json = _dumps(payload)
+
+    run.current_step_id = None
+    _append_history(
+        run,
+        {
+            "role": "step",
+            "content": f"Шаг {run.step_count}: {action}",
+            "step_id": step_id,
+            "action": action,
+            "arguments": arguments,
+            "evidence": evidence,
+        },
+    )
+
+    if action == "bank_read":
+        operation = arguments["operation"]
+        command_type = _BANK_READ_TO_COMMAND[operation]
+        command_id = f"cmd-{step_id}"
+        filters = {k: v for k, v in (arguments.get("filters") or {}).items() if v is not None}
+        if command_type == "PaymentStatus":
+            cmd_payload: dict[str, Any] = {
+                "command_id": command_id,
+                "owner_id": run.owner_id,
+                "payment_id": filters["payment_id"],
+            }
+        else:
+            cmd_payload = {
+                "command_id": command_id,
+                "owner_id": run.owner_id,
+                "filters": filters,
+            }
+        session.add(
+            PendingCommand(
+                command_id=command_id,
+                run_id=run.run_id,
+                step_id=step_id,
+                target_topic=settings.bank_commands_topic,
+                command_type=command_type,
+                status="PENDING",
+            )
+        )
+        _enqueue_outbox(
+            session,
+            topic=settings.bank_commands_topic,
+            event_type=command_type,
+            run_id=run.run_id,
+            trace_id=envelope.trace_id,
+            causation_id=envelope.event_id,
+            payload=cmd_payload,
+        )
+        return
+
+    if action == "search_rules":
+        command_id = f"cmd-{step_id}"
+        cmd_payload = {"command_id": command_id, "query": arguments["query"]}
+        if arguments.get("rule_id"):
+            cmd_payload["rule_id"] = arguments["rule_id"]
+        if arguments.get("rule_version"):
+            cmd_payload["rule_version"] = arguments["rule_version"]
+        session.add(
+            PendingCommand(
+                command_id=command_id,
+                run_id=run.run_id,
+                step_id=step_id,
+                target_topic=settings.knowledge_commands_topic,
+                command_type="SearchRules",
+                status="PENDING",
+            )
+        )
+        _enqueue_outbox(
+            session,
+            topic=settings.knowledge_commands_topic,
+            event_type="SearchRules",
+            run_id=run.run_id,
+            trace_id=envelope.trace_id,
+            causation_id=envelope.event_id,
+            payload=cmd_payload,
+        )
+        return
+
+    if action == "draft":
+        command_id = f"cmd-{step_id}"
+        draft_args = {k: v for k, v in arguments.items() if v is not None}
+        session.add(
+            PendingCommand(
+                command_id=command_id,
+                run_id=run.run_id,
+                step_id=step_id,
+                target_topic=settings.bank_commands_topic,
+                command_type="CreateDraft",
+                status="PENDING",
+            )
+        )
+        _enqueue_outbox(
+            session,
+            topic=settings.bank_commands_topic,
+            event_type="CreateDraft",
+            run_id=run.run_id,
+            trace_id=envelope.trace_id,
+            causation_id=envelope.event_id,
+            payload={
+                "command_id": command_id,
+                "owner_id": run.owner_id,
+                "arguments": draft_args,
+            },
+        )
+        return
+
+    if action == "cancel_draft":
+        command_id = f"cmd-{step_id}"
+        draft_id = str(arguments["draft_id"])
+        session.add(
+            PendingCommand(
+                command_id=command_id,
+                run_id=run.run_id,
+                step_id=step_id,
+                target_topic=settings.bank_commands_topic,
+                command_type="CancelDraft",
+                status="PENDING",
+            )
+        )
+        _enqueue_outbox(
+            session,
+            topic=settings.bank_commands_topic,
+            event_type="CancelDraft",
+            run_id=run.run_id,
+            trace_id=envelope.trace_id,
+            causation_id=envelope.event_id,
+            payload={
+                "command_id": command_id,
+                "owner_id": run.owner_id,
+                "payment_id": draft_id,
+                "draft_version": run.draft_version or 1,
+            },
+        )
+        return
+
+    if action == "clarify":
+        question = str(arguments["question"])
+        run.state = "WAITING_CLARIFICATION"
+        _append_history(
+            run,
+            {
+                "role": "assistant",
+                "content": question,
+                "step_id": step_id,
+            },
+        )
+        _emit_run_updated(
+            session,
+            run,
+            settings=settings,
+            trace_id=envelope.trace_id,
+            causation_id=envelope.event_id,
+            message=question,
+        )
+        return
+
+    if action == "answer":
+        text = str(arguments["text"])
+        run.state = "COMPLETED"
+        _append_history(
+            run,
+            {
+                "role": "assistant",
+                "content": text,
+                "step_id": step_id,
+            },
+        )
+        _emit_run_updated(
+            session,
+            run,
+            settings=settings,
+            trace_id=envelope.trace_id,
+            causation_id=envelope.event_id,
+            message=text,
+        )
+
+
+def _handle_agent_failed(
+    session: Session, envelope: KafkaEnvelope, settings: Settings
+) -> None:
+    payload = envelope.payload
+    step_id = str(payload.get("step_id", ""))
+    code = str(payload.get("code", "agent_failed"))
+    run = session.get(RunRecord, envelope.run_id)
+    if run is None or run.state != "RUNNING" or run.current_step_id != step_id:
+        return
+
+    step = session.get(StepRecord, step_id)
+    if step is not None:
+        step.status = "FAILED"
+        step.error_code = code
+
+    run.state = "FAILED"
+    run.current_step_id = None
+    _emit_run_updated(
+        session,
+        run,
+        settings=settings,
+        trace_id=envelope.trace_id,
+        causation_id=envelope.event_id,
+        rejection=f"Не удалось выполнить шаг агента ({code}). Повторите запрос позже.",
+    )
+
+
+def _fallback_draft_arguments(
+    session: Session,
+    run: RunRecord,
+    pending_cmd: PendingCommand,
+) -> dict[str, Any] | None:
+    base: dict[str, Any] = {}
+    if pending_cmd.step_id:
+        step = session.get(StepRecord, pending_cmd.step_id)
+        if step and step.decision_json:
+            decision = json.loads(step.decision_json)
+            if isinstance(decision.get("arguments"), dict):
+                base.update(decision["arguments"])
+    if not base and run.payment_card_json:
+        card = json.loads(run.payment_card_json)
+        base.update(
+            {
+                "account_id": card.get("account_id"),
+                "counterparty_id": card.get("recipient"),
+                "amount": card.get("amount"),
+                "currency": card.get("currency"),
+                "purpose": card.get("purpose"),
+            }
+        )
+    if pending_cmd.payload_json:
+        cmd_payload = json.loads(pending_cmd.payload_json)
+        changes = cmd_payload.get("changes")
+        if isinstance(changes, dict):
+            base.update({k: v for k, v in changes.items() if v is not None})
+    return base or None
+
+
+def _handle_bank_result(
+    session: Session, envelope: KafkaEnvelope, settings: Settings
+) -> None:
+    payload = envelope.payload
+    operation = payload.get("operation")
+
+    if operation == "PaymentStatus" and "state_version" in payload:
+        mx_update = mx_status_update(envelope.model_dump())
+        if mx_update is None:
+            return
+        payment_id = payload.get("payment_id")
+        run = session.get(RunRecord, envelope.run_id)
+        if run is None and isinstance(payment_id, str):
+            run = session.execute(
+                select(RunRecord).where(RunRecord.payment_id == payment_id)
+            ).scalar_one_or_none()
+        if run is None:
+            logger.info("No matching run for MX BankResult payment_id=%s", payment_id)
+            return
+
+        state_version = int(payload["state_version"])
+        if state_version <= run.payment_state_version:
+            return
+        run.payment_state_version = state_version
+
+        command_id = payload.get("command_id")
+        pending_cmd = session.get(PendingCommand, command_id) if isinstance(command_id, str) else None
+        is_agent_step_query = (
+            pending_cmd is not None
+            and pending_cmd.status == "PENDING"
+            and pending_cmd.step_id is not None
+            and run.state == "RUNNING"
+        )
+        if pending_cmd is not None and pending_cmd.status == "PENDING":
+            pending_cmd.status = "COMPLETED"
+            pending_cmd.completed_at = utcnow()
+
+        _append_observation(run, mx_update["payload"]["payment_status"])
+        existing_card = json.loads(run.payment_card_json) if run.payment_card_json else None
+
+        if is_agent_step_query:
+            _emit_run_updated(
+                session,
+                run,
+                settings=settings,
+                trace_id=envelope.trace_id,
+                causation_id=envelope.event_id,
+                card=existing_card,
+                bank_result=mx_update["payload"]["bank_result"],
+                payment_status=mx_update["payload"]["payment_status"],
+            )
+            _enqueue_next_step(
+                session,
+                run,
+                settings=settings,
+                trace_id=envelope.trace_id,
+                causation_id=envelope.event_id,
+            )
+            return
+
+        run.state = mx_update["payload"]["state"]
+        _emit_run_updated(
+            session,
+            run,
+            settings=settings,
+            trace_id=envelope.trace_id,
+            causation_id=envelope.event_id,
+            message=mx_update["payload"]["bank_result"].get("display_status"),
+            card=existing_card,
+            bank_result=mx_update["payload"]["bank_result"],
+            payment_status=mx_update["payload"]["payment_status"],
+        )
+        return
+
+    command_id = payload.get("command_id")
+    if not isinstance(command_id, str) or not command_id.strip():
+        return
+    pending_cmd = session.get(PendingCommand, command_id)
+    if pending_cmd is None or pending_cmd.status != "PENDING":
+        logger.info("Ignoring unexpected/duplicate BankResult command_id=%s", command_id)
+        return
+
+    run = session.get(RunRecord, pending_cmd.run_id)
+    if run is None:
+        return
+
+    pending_cmd.status = "COMPLETED"
+    pending_cmd.completed_at = utcnow()
+    status_str = str(payload.get("status", "OK")).upper()
+
+    if operation in ("CreateDraft", "EditDraft") and status_str not in ("REJECTED", "ERROR", "FAILED"):
+        fallback_args = _fallback_draft_arguments(session, run, pending_cmd)
+        card = draft_result_to_card(payload, fallback_args)
+        run.payment_id = card["payment_id"]
+        run.draft_version = card["draft_version"]
+        run.payment_card_json = _dumps(card)
+        run.state = "WAITING_CONFIRMATION"
+        run.current_step_id = None
+
+        obs_id = _make_obs_id(run, command_id, _loads_list(run.observations_json))
+        _append_observation(run, bank_result_to_observation(payload, obs_id))
+        _emit_run_updated(
+            session,
+            run,
+            settings=settings,
+            trace_id=envelope.trace_id,
+            causation_id=envelope.event_id,
+            message="Черновик платежа подготовлен",
+            card=card,
+        )
+        return
+
+    if operation == "CancelDraft" and status_str not in ("REJECTED", "ERROR", "FAILED"):
+        obs_id = _make_obs_id(run, command_id, _loads_list(run.observations_json))
+        _append_observation(run, bank_result_to_observation(payload, obs_id))
+        run.state = "CANCELLED"
+        run.current_step_id = None
+        _emit_run_updated(
+            session,
+            run,
+            settings=settings,
+            trace_id=envelope.trace_id,
+            causation_id=envelope.event_id,
+            message="Черновик отменён",
+        )
+        return
+
+    obs_id = _make_obs_id(run, command_id, _loads_list(run.observations_json))
+    observation = bank_result_to_observation(payload, obs_id)
+    _append_observation(run, observation)
+
+    if pending_cmd.step_id is None:
+        if operation in ("EditDraft", "CancelDraft"):
+            reasons = payload.get("rejection_reasons") or []
+            reason = (
+                reasons[0].get("reason")
+                if reasons and isinstance(reasons[0], dict)
+                else payload.get("reason") or "Операция отклонена банком"
+            )
+            existing_card = json.loads(run.payment_card_json) if run.payment_card_json else None
+            _emit_run_updated(
+                session,
+                run,
+                settings=settings,
+                trace_id=envelope.trace_id,
+                causation_id=envelope.event_id,
+                card=existing_card,
+                rejection=reason,
+            )
+            return
+        if operation == "PaymentStatus":
+            if status_str in RUN_STATE:
+                run.state = RUN_STATE[status_str]
+            existing_card = json.loads(run.payment_card_json) if run.payment_card_json else None
+            _emit_run_updated(
+                session,
+                run,
+                settings=settings,
+                trace_id=envelope.trace_id,
+                causation_id=envelope.event_id,
+                message=payload.get("display_status"),
+                card=existing_card,
+                bank_result=scrub_secrets(payload),
+                payment_status=observation,
+            )
+            return
+
+    if run.state == "RUNNING":
+        _enqueue_next_step(
+            session,
+            run,
+            settings=settings,
+            trace_id=envelope.trace_id,
+            causation_id=envelope.event_id,
+        )
+
+
+def _handle_rules_found(
+    session: Session, envelope: KafkaEnvelope, settings: Settings
+) -> None:
+    payload = envelope.payload
+    command_id = payload.get("command_id")
+    if not isinstance(command_id, str) or not command_id.strip():
+        return
+    pending_cmd = session.get(PendingCommand, command_id)
+    if pending_cmd is None or pending_cmd.status != "PENDING":
+        logger.info("Ignoring unexpected/duplicate RulesFound command_id=%s", command_id)
+        return
+
+    run = session.get(RunRecord, pending_cmd.run_id)
+    if run is None:
+        return
+
+    pending_cmd.status = "COMPLETED"
+    pending_cmd.completed_at = utcnow()
+
+    obs_id = _make_obs_id(run, command_id, _loads_list(run.observations_json))
+    _append_observation(run, rules_found_to_observation(payload, obs_id))
+    if run.state == "RUNNING":
+        _enqueue_next_step(
+            session,
+            run,
+            settings=settings,
+            trace_id=envelope.trace_id,
+            causation_id=envelope.event_id,
+        )
+
+
+def process_incoming_event(
+    session: Session,
+    topic: str,
+    raw_event: dict[str, Any],
+    settings: Settings,
+) -> bool:
+    """Validate, deduplicate, and atomically process one Kafka event into DB + outbox."""
+    normalized = _normalize_inbound_event(topic, raw_event, settings)
+    try:
+        envelope = KafkaEnvelope.model_validate(normalized)
+    except ValidationError as exc:
+        logger.warning("Invalid envelope on topic=%s err=%s", topic, type(exc).__name__)
+        run_id = str(raw_event.get("run_id") or "invalid")
+        trace_id = str(raw_event.get("trace_id") or "invalid")
+        _enqueue_outbox(
+            session,
+            topic=settings.dlq_topic,
+            event_type="InvalidEnvelope",
+            run_id=run_id,
+            trace_id=trace_id,
+            causation_id=raw_event.get("event_id"),
+            payload={"source_topic": topic, "error": "schema_validation_failed"},
+        )
+        return False
+
+    if session.get(ProcessedEvent, envelope.event_id) is not None:
+        return False
+
+    session.add(
+        ProcessedEvent(
+            event_id=envelope.event_id,
+            topic=topic,
+            event_type=envelope.type,
+        )
+    )
+
+    try:
+        if topic == settings.ui_commands_topic:
+            if envelope.type == "ChatSubmitted":
+                _handle_chat_submitted(session, envelope, settings)
+            elif envelope.type == "PaymentApproved":
+                _handle_payment_approved(session, envelope, settings)
+            elif envelope.type in ("EditDraft", "PaymentEdited"):
+                _handle_edit_draft(session, envelope, settings)
+            elif envelope.type in ("CancelDraft", "PaymentCancelled"):
+                _handle_cancel_draft(session, envelope, settings)
+            elif envelope.type == "PaymentStatusRequested":
+                _handle_payment_status_requested(session, envelope, settings)
+            else:
+                logger.warning("Unknown ui.commands type=%s", envelope.type)
+        elif topic == settings.agent_events_topic:
+            if envelope.type == "AgentDecision":
+                _handle_agent_decision(session, envelope, settings)
+            elif envelope.type == "AgentFailed":
+                _handle_agent_failed(session, envelope, settings)
+            else:
+                logger.warning("Unknown agent.events type=%s", envelope.type)
+        elif topic == settings.bank_events_topic:
+            if envelope.type == "BankResult":
+                _handle_bank_result(session, envelope, settings)
+            else:
+                logger.warning("Unknown bank.events type=%s", envelope.type)
+        elif topic == settings.knowledge_events_topic:
+            if envelope.type == "RulesFound":
+                _handle_rules_found(session, envelope, settings)
+            else:
+                logger.warning("Unknown knowledge.events type=%s", envelope.type)
+        else:
+            logger.warning("Unhandled topic=%s", topic)
+    except (ValueError, KeyError, TypeError) as exc:
+        logger.warning(
+            "Event handler rejected event_id=%s topic=%s type=%s err=%s",
+            envelope.event_id,
+            topic,
+            envelope.type,
+            type(exc).__name__,
+        )
+        _enqueue_outbox(
+            session,
+            topic=settings.dlq_topic,
+            event_type="ProcessingRejected",
+            run_id=envelope.run_id,
+            trace_id=envelope.trace_id,
+            causation_id=envelope.event_id,
+            payload={
+                "source_topic": topic,
+                "source_type": envelope.type,
+                "error": str(exc)[:200],
+            },
+        )
+    session.flush()
+    return True
