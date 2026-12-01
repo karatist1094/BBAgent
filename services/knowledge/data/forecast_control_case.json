@@ -1,0 +1,53 @@
+{
+  "case_id": "forecast-incomplete-2000000020-account-01",
+  "source": "Хакатон.rar: Балансы счетов.docx, Документы клиента 2000000020.docx, API Баланс.docx",
+  "client_id": 2000000020,
+  "account_number": "BY02BPSB30121962750139330010",
+  "currency_code": "933",
+  "currency_alpha_code": "BYN",
+  "balance": "24950",
+  "balance_as_of": null,
+  "history": [
+    {
+      "document_id": 20095192,
+      "date": "11.11.2026",
+      "amount": "1250.00",
+      "status": "Исполнен",
+      "counterparty": "ООО Альфа",
+      "purpose": "Оплата по договору № 12 от 02.11.2026 за товары"
+    },
+    {
+      "document_id": 20095194,
+      "date": "13.11.2026",
+      "amount": "3400.00",
+      "status": "Исполнен",
+      "counterparty": "ООО Бета",
+      "purpose": "Оплата по договору № 45 от 05.11.2026 за услуги"
+    },
+    {
+      "document_id": 20095196,
+      "date": "17.11.2026",
+      "amount": "4200.00",
+      "status": "Исполнен",
+      "counterparty": "ООО Гамма",
+      "purpose": "Оплата по счету № 88 от 10.11.2026 за материалы"
+    }
+  ],
+  "history_latest_for_account": "17.11.2026",
+  "expected_credits_after_latest": null,
+  "expected_debits_after_latest": null,
+  "forecast_result": null,
+  "forecast_status": "incomplete",
+  "missing_inputs": [
+    "balance as-of timestamp",
+    "confirmed future credits and debits or an explicit completeness guarantee for the transaction history"
+  ],
+  "assumptions": [
+    "Три строки источника — это исторические исполненные платежи; их повторно не вычитаем из остатка без даты.",
+    "Три операции не подтверждают предстоящий платёж или надёжный график регулярных списаний.",
+    "Отсутствие будущих операций в архиве не доказывает, что будущих операций нет.",
+    "Контрольная дата примера — 01.12.2026; в источнике дата прогноза не задана."
+  ],
+  "user_facing_explanation": "Для контрольной даты 01.12.2026 по счёту клиента 2000000020 источник показывает остаток 24950 BYN, но не указывает дату его актуальности. В истории есть три исполненных платежа: 1250.00 BYN от 11.11.2026, 3400.00 BYN от 13.11.2026 и 4200.00 BYN от 17.11.2026. Дату остатка и предстоящие поступления/списания архив не сообщает, поэтому остаток на 01.12.2026 нельзя подтвердить. Прошлые списания не вычитаются повторно.",
+  "forecast_target_date": "2026-12-01"
+}

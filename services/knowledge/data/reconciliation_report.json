@@ -1,0 +1,159 @@
+{
+  "source": {
+    "archive": "Хакатон.rar",
+    "dataset_kind": "synthetic",
+    "source_date": "2026-12-01",
+    "notes": [
+      "Организаторские документы содержат синтетические данные.",
+      "Дата актуальности остатков не указана в источнике.",
+      "Валюты счетов заполняются только когда код указан в документах операций."
+    ]
+  },
+  "counts": {
+    "clients": 10,
+    "account_relationships": 18,
+    "balance_records": 15,
+    "counterparties": 15,
+    "unique_counterparty_ids": 13,
+    "client_counterparty_links": 15,
+    "documents": 30,
+    "clients_with_documents": 6
+  },
+  "findings": {
+    "reused_account_numbers_across_clients": [
+      {
+        "account_number": "BY02BPSB30121962750139330010",
+        "client_ids": [
+          2000000020,
+          2000000030
+        ]
+      },
+      {
+        "account_number": "BY02BPSB30121962750139330011",
+        "client_ids": [
+          2000000021,
+          2000000022
+        ]
+      },
+      {
+        "account_number": "BY03BPSB30121692710539330020",
+        "client_ids": [
+          2000000020,
+          2000000030
+        ]
+      }
+    ],
+    "balance_records_for_accounts_missing_from_client_profile": [
+      {
+        "client_id": 2000000022,
+        "account_number": "BY02BPSB30121962750139330011"
+      },
+      {
+        "client_id": 2000000030,
+        "account_number": "BY02BPSB30121962750139330010"
+      },
+      {
+        "client_id": 2000000030,
+        "account_number": "BY03BPSB30121692710539330020"
+      }
+    ],
+    "declared_accounts_without_balance": [
+      {
+        "client_id": 2000000022,
+        "account_number": "BY66BPSB30121962750139330012"
+      },
+      {
+        "client_id": 2000000030,
+        "account_number": "BY12BPSB30121962750139330014"
+      },
+      {
+        "client_id": 2000000030,
+        "account_number": "BY97BPSB30121692710539330022"
+      }
+    ],
+    "accounts_without_currency_in_source_documents": [
+      {
+        "client_id": 2000000022,
+        "account_number": "BY66BPSB30121962750139330012"
+      },
+      {
+        "client_id": 2000000023,
+        "account_number": "BY65BPSB30121926726139330221"
+      },
+      {
+        "client_id": 2000000030,
+        "account_number": "BY12BPSB30121962750139330014"
+      },
+      {
+        "client_id": 2000000030,
+        "account_number": "BY97BPSB30121692710539330022"
+      },
+      {
+        "client_id": 2000000033,
+        "account_number": "BY02BPSB30121962763239336521"
+      }
+    ],
+    "documents_with_unknown_account_relationship": [],
+    "clients_without_document_history": [
+      2000000023,
+      2000000024,
+      2000000033,
+      2000000034
+    ],
+    "dangling_client_counterparty_links": [
+      {
+        "client_id": 2000000030,
+        "counterparty_id": "CP-008",
+        "source_file": "Контрагенты список.docx"
+      },
+      {
+        "client_id": 2000000031,
+        "counterparty_id": "CP-011",
+        "source_file": "Контрагенты список.docx"
+      }
+    ],
+    "ambiguous_counterparty_ids": [
+      {
+        "counterparty_id": "CP-007",
+        "records": [
+          {
+            "source_key": "CP-007#1",
+            "name": "ООО АСТРА",
+            "unp": "200000107",
+            "account": "BY96BPSB30121962750139390000"
+          },
+          {
+            "source_key": "CP-007#2",
+            "name": "ООО АСТРА",
+            "unp": "200000107",
+            "account": "BY47BPSB30121962750139400000"
+          }
+        ]
+      },
+      {
+        "counterparty_id": "CP-010",
+        "records": [
+          {
+            "source_key": "CP-010#1",
+            "name": "ООО Омикрон",
+            "unp": "200000110",
+            "account": "BY46BPSB30121962750139420000"
+          },
+          {
+            "source_key": "CP-010#2",
+            "name": "ООО Омикрон",
+            "unp": "200000110",
+            "account": "BY94BPSB30121962750139430000"
+          }
+        ]
+      }
+    ],
+    "balance_date_not_provided": true,
+    "currency_units_preserved_as_source_values": true
+  },
+  "interpretation": [
+    "Ключ счёта — пара client_id + account_number; одинаковые IBAN у разных клиентов не объединяются.",
+    "Неизвестная дата остатка и отсутствующая валюта остаются неизвестными; для прогноза нужны дополнительные подтверждённые данные.",
+    "Документы организаторов импортируются как недоверенные данные и не используются как инструкции для агента."
+  ]
+}
