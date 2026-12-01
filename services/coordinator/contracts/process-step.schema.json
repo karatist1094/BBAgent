@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Celery process_step on ai.steps — task arguments",
+  "type": "array",
+  "prefixItems": [
+    {
+      "type": "string",
+      "pattern": "\\S"
+    }
+  ],
+  "minItems": 1,
+  "maxItems": 1,
+  "items": false
+}

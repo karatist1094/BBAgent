@@ -1,0 +1,342 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "BBAgent inter-service HTTP",
+    "version": "1.0.0",
+    "description": "Resolve the base URL per operation tag (Agent, Profile, Bank). The Bank route uses the mx_demo session."
+  },
+  "paths": {
+    "/steps": {
+      "post": {
+        "operationId": "decideStep",
+        "tags": [
+          "Agent"
+        ],
+        "security": [
+          {
+            "serviceToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "agent.schema.json#/$defs/Request"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Step decision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "agent.schema.json#/$defs/Decision"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Agent error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "agent.schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Agent error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "agent.schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Agent error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "agent.schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Agent error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "agent.schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Agent error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "agent.schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Agent error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "agent.schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Agent error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "agent.schema.json#/$defs/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/users/me": {
+      "get": {
+        "operationId": "currentProfile",
+        "tags": [
+          "Profile"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Keycloak userinfo",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "sub": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "preferred_username": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "email": {
+                      "type": "string"
+                    },
+                    "email_verified": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "\\S"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "given_name": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "\\S"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "family_name": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "\\S"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "sub",
+                    "preferred_username",
+                    "email",
+                    "email_verified"
+                  ],
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid credentials"
+          },
+          "429": {
+            "description": "Rate limit exceeded"
+          }
+        }
+      }
+    },
+    "/api/demo/payments/{payment_id}/sign": {
+      "post": {
+        "operationId": "signDemoPayment",
+        "tags": [
+          "Bank"
+        ],
+        "security": [
+          {
+            "bankSession": [],
+            "csrf": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "payment_id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "\\S"
+            }
+          },
+          {
+            "name": "X-Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "draft_version": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "signerId": {
+                    "type": "integer"
+                  },
+                  "signType": {
+                    "const": "OTP_SMS"
+                  },
+                  "signature": {
+                    "type": "string",
+                    "pattern": "^[0-9]{6}$"
+                  }
+                },
+                "required": [
+                  "draft_version",
+                  "signerId",
+                  "signType",
+                  "signature"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Bank payment snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "payment_id": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "status": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "draft_version": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "state_version": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "trace_id": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "display_status": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    }
+                  },
+                  "required": [
+                    "payment_id",
+                    "status",
+                    "draft_version",
+                    "state_version",
+                    "trace_id",
+                    "display_status"
+                  ],
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Bank error"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "serviceToken": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Service-Token"
+      },
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer"
+      },
+      "bankSession": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "bbagent_mx_session"
+      },
+      "csrf": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-CSRF-Token"
+      }
+    }
+  }
+}

@@ -1,0 +1,58 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.09">
+  <CstmrCdtTrfInitn>
+    <GrpHdr>
+      <MsgId>P-17a224f01f594afdbb985b5c5a028265</MsgId>
+      <CreDtTm>2026-12-01T10:00:00.000Z</CreDtTm>
+      <NbOfTxs>1</NbOfTxs>
+      <CtrlSum>500000.00</CtrlSum>
+      <InitgPty>
+        <Nm>ООО Альфа и Омега</Nm>
+      </InitgPty>
+    </GrpHdr>
+    <PmtInf>
+      <PmtInfId>17a224f01f594afdbb985b5c5a028265</PmtInfId>
+      <PmtMtd>TRF</PmtMtd>
+      <ReqdExctnDt>
+        <Dt>2026-12-01</Dt>
+      </ReqdExctnDt>
+      <Dbtr>
+        <Nm>ООО Альфа и Омега</Nm>
+      </Dbtr>
+      <DbtrAcct>
+        <Id>
+          <IBAN>BY25AAAA30120000000000000002</IBAN>
+        </Id>
+      </DbtrAcct>
+      <DbtrAgt>
+        <FinInstnId>
+          <BICFI>AAAABY2X</BICFI>
+        </FinInstnId>
+      </DbtrAgt>
+      <CdtTrfTxInf>
+        <PmtId>
+          <EndToEndId>17a224f01f594afdbb985b5c5a028265</EndToEndId>
+        </PmtId>
+        <Amt>
+          <InstdAmt Ccy="BYN">500000.00</InstdAmt>
+        </Amt>
+        <CdtrAgt>
+          <FinInstnId>
+            <BICFI>BBBBBY2X</BICFI>
+          </FinInstnId>
+        </CdtrAgt>
+        <Cdtr>
+          <Nm>ООО Бета и Гамма</Nm>
+        </Cdtr>
+        <CdtrAcct>
+          <Id>
+            <IBAN>BY73BBBB30120000000000000001</IBAN>
+          </Id>
+        </CdtrAcct>
+        <RmtInf>
+          <Ustrd>Оплата по договору поставки №12</Ustrd>
+        </RmtInf>
+      </CdtTrfTxInf>
+    </PmtInf>
+  </CstmrCdtTrfInitn>
+</Document>

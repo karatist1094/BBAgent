@@ -258,32 +258,32 @@ sequenceDiagram
   FE-->>U: Карточка: получатель, сумма, проверки, кнопки
   U->>FE: Подтвердить
   FE->>B: POST /payments/id/confirm (токен)
-  B-->>FE: статус EXECUTED
+  B-->>FE: статус SIGNED или подтверждённый банковский статус
   FE->>AG: событие для объяснения
-  AG-->>FE: final: что сделано, на каких данных, допущения
+  AG-->>FE: актуальный этап, источник и следующий шаг
 ```
 
-### 4.3 Жизненный цикл платежа (по аналогии с СДБО)
+### 4.3 Жизненный цикл межбанковского платежа
 
 ```mermaid
 stateDiagram-v2
-  [*] --> DRAFT: create_payment_draft
-  DRAFT --> BLOCKED: правило POL с severity=block
-  DRAFT --> AWAITING_CONFIRMATION: проверки пройдены
-  AWAITING_CONFIRMATION --> CONFIRMED: человек подтвердил (UI)
-  AWAITING_CONFIRMATION --> CANCELLED: человек или агент отменил
-  AWAITING_CONFIRMATION --> EXPIRED: TTL истёк
-  CONFIRMED --> SENT: отправлен в банк
-  SENT --> EXECUTED: принят и исполнен
-  SENT --> REJECTED: отклонён банком
-  BLOCKED --> [*]
-  CANCELLED --> [*]
-  EXPIRED --> [*]
-  EXECUTED --> [*]
-  REJECTED --> [*]
+  [*] --> AWAITING_CONFIRMATION: черновик прошёл проверки
+  AWAITING_CONFIRMATION --> SIGNED: подтвердил уполномоченный пользователь
+  AWAITING_CONFIRMATION --> CANCELLED: отмена
+  SIGNED --> ON_HOLD: АБС запросила документы
+  SIGNED --> REJECTED: АБС отклонила документ
+  SIGNED --> ACCEPTED_BY_BANK: АБС приняла документ
+  ON_HOLD --> ACCEPTED_BY_BANK: документы одобрены и проверки пройдены
+  ON_HOLD --> REJECTED: проверка завершилась отказом
+  ACCEPTED_BY_BANK --> SENT_TO_BISS: pacs.008
+  SENT_TO_BISS --> REJECTED: отказ BISS и сторно
+  SENT_TO_BISS --> SETTLED: квитанция расчёта BISS
+  SETTLED --> CREDITED: зачисление банком получателя
+  SETTLED --> RETURN_PENDING: банк получателя сформировал pacs.004
+  RETURN_PENDING --> RETURNED: расчёт возврата и зачисление плательщику
 ```
 
-Переходы `CONFIRMED → SENT → EXECUTED` инициирует **только** сервис платежей после подтверждения человеком; в LLM такого инструмента нет.
+Подпись, приём АБС, расчёт BISS и зачисление имеют отдельные подтверждения и времена. Сверка имеет собственный итог и сверяет выписки двух банков с квитанцией BISS. См. [контракт MX и критерии приёмки](TEAM_SPEC.md#межбанковский-платёж-mx).
 
 ### 4.4 Каталог инструментов агента
 

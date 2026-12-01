@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BBAgent Kafka envelope v1",
+  "type": "object",
+  "required": ["event_id", "type", "schema_version", "run_id", "trace_id", "causation_id", "timestamp", "payload"],
+  "properties": {
+    "event_id": { "$ref": "#/$defs/id" },
+    "type": { "$ref": "#/$defs/id" },
+    "schema_version": { "const": 1 },
+    "run_id": { "$ref": "#/$defs/id" },
+    "trace_id": { "$ref": "#/$defs/id" },
+    "causation_id": { "anyOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
+    "timestamp": { "type": "string", "format": "date-time" },
+    "payload": { "type": "object" }
+  },
+  "$defs": { "id": { "type": "string", "minLength": 1 } }
+}

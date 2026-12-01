@@ -1,0 +1,32 @@
+{
+  "causation_id": "evt_mx_sent",
+  "event_id": "evt_mx_settled",
+  "payload": {
+    "account_balance_after": "500000.00",
+    "amount": "500000.00",
+    "bank_accepted_at": "2026-12-01T10:00:01.000Z",
+    "credited_at": null,
+    "currency": "BYN",
+    "display_status": "Межбанковский расчёт завершён",
+    "document_date": "2026-12-01",
+    "document_id": 11001,
+    "draft_version": 1,
+    "next_step": "Банк получателя проверяет счёт перед зачислением.",
+    "operation": "PaymentStatus",
+    "payment_id": "17a224f01f594afdbb985b5c5a028265",
+    "reason": null,
+    "reason_code": null,
+    "reconciliation": "PENDING",
+    "returned_at": null,
+    "settled_at": "2026-12-01T10:00:03.000Z",
+    "signed_at": "2026-12-01T10:00:00.000Z",
+    "stage": "BISS",
+    "state_version": 5,
+    "status": "SETTLED"
+  },
+  "run_id": "run_mx_example",
+  "schema_version": 1,
+  "timestamp": "2026-12-01T10:00:03.000Z",
+  "trace_id": "tr_mx_example",
+  "type": "BankResult"
+}

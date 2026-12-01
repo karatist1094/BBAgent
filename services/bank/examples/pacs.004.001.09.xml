@@ -1,0 +1,38 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pacs.004.001.09">
+  <PmtRtr>
+    <GrpHdr>
+      <MsgId>R-17a224f01f594afdbb985b5c5a028265</MsgId>
+      <CreDtTm>2026-12-01T10:00:00.000Z</CreDtTm>
+      <NbOfTxs>1</NbOfTxs>
+      <SttlmInf>
+        <SttlmMtd>CLRG</SttlmMtd>
+      </SttlmInf>
+      <InstgAgt>
+        <FinInstnId>
+          <BICFI>BBBBBY2X</BICFI>
+        </FinInstnId>
+      </InstgAgt>
+      <InstdAgt>
+        <FinInstnId>
+          <BICFI>AAAABY2X</BICFI>
+        </FinInstnId>
+      </InstdAgt>
+    </GrpHdr>
+    <TxInf>
+      <RtrId>R-17a224f01f594afdbb985b5c5a028265</RtrId>
+      <OrgnlGrpInf>
+        <OrgnlMsgId>T-17a224f01f594afdbb985b5c5a028265</OrgnlMsgId>
+        <OrgnlMsgNmId>pacs.008.001.08</OrgnlMsgNmId>
+      </OrgnlGrpInf>
+      <OrgnlEndToEndId>17a224f01f594afdbb985b5c5a028265</OrgnlEndToEndId>
+      <OrgnlTxId>17a224f01f594afdbb985b5c5a028265</OrgnlTxId>
+      <RtrdIntrBkSttlmAmt Ccy="BYN">500000.00</RtrdIntrBkSttlmAmt>
+      <RtrRsnInf>
+        <Rsn>
+          <Cd>AC04</Cd>
+        </Rsn>
+      </RtrRsnInf>
+    </TxInf>
+  </PmtRtr>
+</Document>

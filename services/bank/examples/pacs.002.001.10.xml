@@ -1,0 +1,18 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pacs.002.001.10">
+  <FIToFIPmtStsRpt>
+    <GrpHdr>
+      <MsgId>S-17a224f01f594afdbb985b5c5a028265</MsgId>
+      <CreDtTm>2026-12-01T10:00:00.000Z</CreDtTm>
+    </GrpHdr>
+    <TxInfAndSts>
+      <OrgnlGrpInf>
+        <OrgnlMsgId>T-17a224f01f594afdbb985b5c5a028265</OrgnlMsgId>
+        <OrgnlMsgNmId>pacs.008.001.08</OrgnlMsgNmId>
+      </OrgnlGrpInf>
+      <OrgnlEndToEndId>17a224f01f594afdbb985b5c5a028265</OrgnlEndToEndId>
+      <OrgnlTxId>17a224f01f594afdbb985b5c5a028265</OrgnlTxId>
+      <TxSts>ACSC</TxSts>
+    </TxInfAndSts>
+  </FIToFIPmtStsRpt>
+</Document>

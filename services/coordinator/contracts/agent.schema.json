@@ -1,0 +1,968 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "POST /steps v1",
+  "$ref": "#/$defs/Request",
+  "$defs": {
+    "Filters": {
+      "type": "object",
+      "properties": {
+        "account_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "counterparty_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "payment_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "currency": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[A-Z]{3}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "target_date": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "horizon_days": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 365
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "date_from": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "date_to": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "direction": {
+          "anyOf": [
+            {
+              "enum": [
+                "debit",
+                "credit"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "min_amount": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9]+(\\.[0-9]{1,2})?$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limit": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cursor": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max_amount": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9]+(\\.[0-9]{1,2})?$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "payment_amount": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9]+(\\.[0-9]{1,2})?$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "CounterpartyFilters": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/Filters"
+        },
+        {
+          "required": [
+            "query"
+          ],
+          "properties": {
+            "query": {
+              "type": "string",
+              "pattern": "\\S"
+            }
+          }
+        }
+      ]
+    },
+    "ForecastFilters": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/Filters"
+        },
+        {
+          "required": [
+            "currency"
+          ],
+          "properties": {
+            "currency": {
+              "type": "string",
+              "pattern": "^[A-Z]{3}$"
+            }
+          }
+        },
+        {
+          "anyOf": [
+            {
+              "required": [
+                "target_date"
+              ],
+              "properties": {
+                "target_date": {
+                  "type": "string",
+                  "format": "date"
+                }
+              }
+            },
+            {
+              "required": [
+                "horizon_days"
+              ],
+              "properties": {
+                "horizon_days": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 365
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "StatusFilters": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/Filters"
+        },
+        {
+          "required": [
+            "payment_id"
+          ],
+          "properties": {
+            "payment_id": {
+              "type": "string",
+              "pattern": "\\S"
+            }
+          }
+        }
+      ]
+    },
+    "bank_read": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "operation": {
+              "const": "list_accounts"
+            },
+            "filters": {
+              "$ref": "#/$defs/Filters"
+            }
+          },
+          "required": [
+            "operation",
+            "filters"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation": {
+              "const": "get_balance"
+            },
+            "filters": {
+              "$ref": "#/$defs/Filters"
+            }
+          },
+          "required": [
+            "operation",
+            "filters"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation": {
+              "const": "find_counterparty"
+            },
+            "filters": {
+              "$ref": "#/$defs/CounterpartyFilters"
+            }
+          },
+          "required": [
+            "operation",
+            "filters"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation": {
+              "const": "get_transactions"
+            },
+            "filters": {
+              "$ref": "#/$defs/Filters"
+            }
+          },
+          "required": [
+            "operation",
+            "filters"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation": {
+              "const": "get_payment_status"
+            },
+            "filters": {
+              "$ref": "#/$defs/StatusFilters"
+            }
+          },
+          "required": [
+            "operation",
+            "filters"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation": {
+              "const": "calculate_forecast"
+            },
+            "filters": {
+              "$ref": "#/$defs/ForecastFilters"
+            }
+          },
+          "required": [
+            "operation",
+            "filters"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "draft": {
+      "type": "object",
+      "properties": {
+        "account_id": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "counterparty_id": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "amount": {
+          "type": "string",
+          "pattern": "^(?!0+(\\.0{1,2})?$)[0-9]+(\\.[0-9]{1,2})?$"
+        },
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Z]{3}$"
+        },
+        "purpose": {
+          "type": "string",
+          "pattern": "\\S",
+          "maxLength": 210
+        },
+        "execution_date": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_document_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "account_id",
+        "counterparty_id",
+        "amount",
+        "currency",
+        "purpose"
+      ],
+      "additionalProperties": false
+    },
+    "search_rules": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "pattern": "\\S",
+          "maxLength": 500
+        },
+        "rule_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rule_version": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "additionalProperties": false
+    },
+    "clarify": {
+      "type": "object",
+      "properties": {
+        "question": {
+          "type": "string",
+          "pattern": "\\S",
+          "maxLength": 1000
+        },
+        "candidate_ids": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "uniqueItems": true
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "options": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "uniqueItems": true
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "question"
+      ],
+      "additionalProperties": false
+    },
+    "answer": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "pattern": "\\S",
+          "maxLength": 4000
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "uniqueItems": true
+        },
+        "assumptions": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "uniqueItems": true
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "next_step": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "text",
+        "sources"
+      ],
+      "additionalProperties": false
+    },
+    "cancel_draft": {
+      "type": "object",
+      "properties": {
+        "draft_id": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "\\S",
+              "maxLength": 200
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "draft_id"
+      ],
+      "additionalProperties": false
+    },
+    "Decision": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "step_id": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "action": {
+              "const": "bank_read"
+            },
+            "arguments": {
+              "$ref": "#/$defs/bank_read"
+            },
+            "evidence": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "step_id",
+            "action",
+            "arguments",
+            "evidence"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "step_id": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "action": {
+              "const": "draft"
+            },
+            "arguments": {
+              "$ref": "#/$defs/draft"
+            },
+            "evidence": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "step_id",
+            "action",
+            "arguments",
+            "evidence"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "step_id": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "action": {
+              "const": "search_rules"
+            },
+            "arguments": {
+              "$ref": "#/$defs/search_rules"
+            },
+            "evidence": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "step_id",
+            "action",
+            "arguments",
+            "evidence"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "step_id": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "action": {
+              "const": "clarify"
+            },
+            "arguments": {
+              "$ref": "#/$defs/clarify"
+            },
+            "evidence": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "step_id",
+            "action",
+            "arguments",
+            "evidence"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "step_id": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "action": {
+              "const": "answer"
+            },
+            "arguments": {
+              "$ref": "#/$defs/answer"
+            },
+            "evidence": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "step_id",
+            "action",
+            "arguments",
+            "evidence"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "step_id": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "action": {
+              "const": "cancel_draft"
+            },
+            "arguments": {
+              "$ref": "#/$defs/cancel_draft"
+            },
+            "evidence": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "step_id",
+            "action",
+            "arguments",
+            "evidence"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Request": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "run_id": {
+          "type": "string",
+          "pattern": "\\S",
+          "maxLength": 128
+        },
+        "step_id": {
+          "type": "string",
+          "pattern": "\\S",
+          "maxLength": 128
+        },
+        "trace_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:/-]{1,128}$"
+        },
+        "message": {
+          "type": "string",
+          "pattern": "\\S",
+          "maxLength": 4000
+        },
+        "history": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "role": {
+                "enum": [
+                  "user",
+                  "assistant",
+                  "step"
+                ]
+              },
+              "content": {
+                "type": "string",
+                "pattern": "\\S",
+                "maxLength": 4000
+              },
+              "step_id": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "\\S"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "action": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "bank_read",
+                      "draft",
+                      "search_rules",
+                      "clarify",
+                      "answer",
+                      "cancel_draft"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "arguments": {
+                "anyOf": [
+                  {
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "evidence": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "uniqueItems": true
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "role",
+              "content"
+            ],
+            "additionalProperties": false
+          },
+          "maxItems": 50
+        },
+        "observations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "\\S"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": true
+          },
+          "maxItems": 20
+        },
+        "allowed_actions": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "bank_read",
+              "draft",
+              "search_rules",
+              "clarify",
+              "answer",
+              "cancel_draft"
+            ]
+          },
+          "uniqueItems": true,
+          "minItems": 1
+        }
+      },
+      "required": [
+        "schema_version",
+        "run_id",
+        "step_id",
+        "trace_id",
+        "message",
+        "history",
+        "observations",
+        "allowed_actions"
+      ],
+      "additionalProperties": false
+    },
+    "Error": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "message": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "trace_id": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "step_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retryable": {
+          "type": "boolean"
+        },
+        "details": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "field": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "reason": {
+                "type": "string",
+                "pattern": "\\S"
+              }
+            },
+            "required": [
+              "field",
+              "reason"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "trace_id",
+        "step_id",
+        "retryable",
+        "details"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
