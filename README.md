@@ -25,12 +25,12 @@
 [Командное ТЗ и контракты Kafka](TEAM_SPEC.md)
 
 - [Координатор](services/coordinator/README.md) — участник 1
-- [AI-агент](services/agent/README.md) — участник 2
+- [LLM-чат на Spring Boot](services/agent/README.md) — участник 2
 - [Имитация банка](services/bank/README.md) — участник 3
 - [Поиск правил и pgvector](services/knowledge/README.md) — участник 4
 - [Веб-приложение и API для браузера](services/web/README.md) — участник 5
 
-Координатор связывает сервисы через Apache Kafka. AI-агент передаёт задания в RabbitMQ, Celery выполняет шаги модели в фоне. Первый профиль использует SQLite, целевой — PostgreSQL с pgvector.
+Координатор связывает сервисы через Apache Kafka. Координатор ставит задания в RabbitMQ. Его Python worker на Celery вызывает POST /steps у LLM-сервиса на Spring Boot и возвращает решение через Kafka. Первый профиль использует SQLite, целевой — PostgreSQL с pgvector.
 
 ## Ключевые сценарии демо
 
