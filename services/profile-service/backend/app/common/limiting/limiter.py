@@ -12,7 +12,6 @@ def setup_limiter() -> Limiter:
         headers_enabled=True,
         storage_uri=redis_config.rate_db_url,
         in_memory_fallback_enabled=True,
-        in_memory_fallback=["100/minute"],
         enabled=True,
     )
 

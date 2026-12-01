@@ -1,10 +1,12 @@
+from pydantic import Field
+
 from app.common.dtos.base import BaseDTO
 
 
 class RealmAccessDTO(BaseDTO):
     """DTO для передачи ролей"""
 
-    roles: list[str]
+    roles: list[str] = Field(default_factory=list)
 
 
 class TokenInfoDTO(BaseDTO):
@@ -12,4 +14,4 @@ class TokenInfoDTO(BaseDTO):
 
     sub: str
     preferred_username: str | None = None
-    realm_access: RealmAccessDTO
+    realm_access: RealmAccessDTO = Field(default_factory=RealmAccessDTO)

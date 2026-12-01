@@ -1,6 +1,7 @@
 from celery_farm.integrations.fastapi import create_beat_app, create_task_app
 from dishka import AsyncContainer
 from fastapi import Depends, FastAPI
+from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 from slowapi.errors import RateLimitExceeded
 
@@ -16,6 +17,7 @@ CELERY_EXCEPTION_HANDLERS = {
     BaseError: exception_handler,
     Exception: exception_handler,
     RateLimitExceeded: exception_handler,
+    RequestValidationError: exception_handler,
     ValidationError: exception_handler,
 }
 

@@ -22,7 +22,7 @@ class CreateUserSchema(BaseModel):
 
     username: Username
     email: EmailStr
-    password: str
+    password: str = Field(min_length=1, max_length=128)
     firstName: Name | None = Field(None, examples=[None])
     lastName: Name | None = Field(None, examples=[None])
 
@@ -45,8 +45,8 @@ class SetPasswordSchema(BaseModel):
 class RestoreMeSchema(BaseModel):
     """Схема восстановления аккаунта по credentials"""
 
-    username: str
-    password: str
+    username: str = Field(min_length=1, max_length=255)
+    password: str = Field(min_length=1, max_length=128)
 
 
 class AssignRealmRoleSchema(BaseModel):

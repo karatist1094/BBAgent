@@ -1,3 +1,5 @@
+from urllib.parse import quote
+
 from app.common.configs.base import BaseConfig
 
 
@@ -12,9 +14,8 @@ class RedisConfig(BaseConfig):
     REDIS_QUEUE_DB: int = 2
 
     def _url(self, db_name: int) -> str:
-        return (
-            f"redis://:{self.REDIS_PASS}@{self.REDIS_HOST}:{self.REDIS_PORT}/{db_name}"
-        )
+        auth = f":{quote(self.REDIS_PASS, safe='')}@" if self.REDIS_PASS else ""
+        return f"redis://{auth}{self.REDIS_HOST}:{self.REDIS_PORT}/{db_name}"
 
     @property
     def rate_db_url(self) -> str:

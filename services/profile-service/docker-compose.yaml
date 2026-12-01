@@ -29,6 +29,7 @@ services:
     environment:
       PROFILE_GRPC_HOST: 0.0.0.0
       PROFILE_GRPC_PORT: 50051
+      KC_BOOTSTRAP_ON_STARTUP: "false"
     ports:
       - "${APP_SERVER_PORT}:8000"
       - "127.0.0.1:${PROFILE_GRPC_PORT:-50051}:50051"
@@ -40,6 +41,8 @@ services:
     depends_on:
       keycloak:
         condition: service_healthy
+      keycloak_bootstrap:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
       rabbitmq:
@@ -78,7 +81,7 @@ services:
     <<: *core-config
     image: keycloak/keycloak:26.0
     container_name: ${PROJECT_NAME}_keycloak
-    command: start-dev
+    command: start-dev --import-realm
     ports:
       - "${KC_PORT}:8080"
       - "${KC_HEALTH_PORT}:9000"
@@ -92,9 +95,8 @@ services:
       - KC_DB_PASSWORD=${KC_DB_PASS}
       - KC_HTTP_ENABLED=true
       - KC_HEALTH_ENABLED=true
-#    volumes:
-#      - ./keycloak-export:/tmp/export
-#      - ./keycloak/import:/opt/keycloak/data/import
+    volumes:
+      - ./keycloak/import:/opt/keycloak/data/import
     depends_on:
       kc_postgres:
         condition: service_healthy
@@ -104,6 +106,24 @@ services:
       timeout: 10s
       retries: 5
       start_period: 60s
+
+  keycloak_bootstrap:
+    <<: *options-config
+    build:
+      context: backend
+      dockerfile: Dockerfile
+      tags:
+        - ${PROJECT_NAME}_backend:${PROJECT_VERSION}
+    container_name: ${PROJECT_NAME}_keycloak_bootstrap
+    entrypoint: ["/app/.venv/bin/python", "-m", "app.infrastructure.keycloak.bootstrap"]
+    env_file:
+      - .env
+    volumes:
+      - ./backend:/app
+      - /app/.venv
+    depends_on:
+      keycloak:
+        condition: service_healthy
 
   redis:
     <<: *core-config

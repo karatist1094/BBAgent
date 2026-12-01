@@ -1,0 +1,131 @@
+{
+  "realm": "bba-profile-service-realm",
+  "enabled": true,
+  "displayName": "BBAgent Profile Service",
+  "registrationAllowed": false,
+  "resetPasswordAllowed": true,
+  "loginWithEmailAllowed": true,
+  "roles": {
+    "realm": [
+      { "name": "free", "description": "Basic BBAgent tier" },
+      { "name": "standard", "description": "Standard SMB tier" },
+      { "name": "ultima", "description": "Maximum BBAgent tier" },
+      { "name": "admin", "description": "Profile service administrator" },
+      { "name": "CLIENT_USER", "description": "Bank client read/draft role" },
+      { "name": "CLIENT_ACCOUNTANT", "description": "Bank client accountant signer" },
+      { "name": "CLIENT_ADMIN", "description": "Bank client director/admin signer" },
+      { "name": "BANK_ADMIN", "description": "Mock-bank control administrator" },
+      { "name": "AI_AGENT", "description": "AI agent service subject" }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "bba-profile-service-client",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "redirectUris": [
+        "http://localhost:8001/docs/oauth2-redirect",
+        "http://localhost:8001/*",
+        "http://localhost:3000/*",
+        "http://localhost:5173/*",
+        "http://localhost:8000/*",
+        "http://localhost:8080/*"
+      ],
+      "webOrigins": [
+        "http://localhost:8001",
+        "http://localhost:3000",
+        "http://localhost:5173",
+        "http://localhost:8000",
+        "http://localhost:8080"
+      ]
+    },
+    {
+      "clientId": "bba-profile-service-admin",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "redirectUris": [
+        "http://localhost:8001/*",
+        "http://localhost:3000/*",
+        "http://localhost:5173/*"
+      ]
+    }
+  ],
+  "components": {
+    "org.keycloak.userprofile.UserProfileProvider": [
+      {
+        "providerId": "declarative-user-profile",
+        "subComponents": {},
+        "config": {
+          "kc.user.profile.config": [
+            "{\"attributes\":[{\"name\":\"username\",\"displayName\":\"${username}\",\"validations\":{\"length\":{\"min\":3,\"max\":255},\"username-prohibited-characters\":{},\"up-username-not-idn-homograph\":{}},\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\",\"user\"]},\"multivalued\":false},{\"name\":\"email\",\"displayName\":\"${email}\",\"validations\":{\"email\":{},\"length\":{\"max\":255}},\"required\":{\"roles\":[\"user\"]},\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\",\"user\"]},\"multivalued\":false},{\"name\":\"firstName\",\"displayName\":\"${firstName}\",\"validations\":{\"length\":{\"max\":255},\"person-name-prohibited-characters\":{}},\"required\":{\"roles\":[\"user\"]},\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\",\"user\"]},\"multivalued\":false},{\"name\":\"lastName\",\"displayName\":\"${lastName}\",\"validations\":{\"length\":{\"max\":255},\"person-name-prohibited-characters\":{}},\"required\":{\"roles\":[\"user\"]},\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\",\"user\"]},\"multivalued\":false},{\"name\":\"bank_client_id\",\"displayName\":\"bank_client_id\",\"permissions\":{\"view\":[\"admin\"],\"edit\":[\"admin\"]},\"multivalued\":false},{\"name\":\"bank_user_id\",\"displayName\":\"bank_user_id\",\"permissions\":{\"view\":[\"admin\"],\"edit\":[\"admin\"]},\"multivalued\":false},{\"name\":\"position_id\",\"displayName\":\"position_id\",\"permissions\":{\"view\":[\"admin\"],\"edit\":[\"admin\"]},\"multivalued\":false},{\"name\":\"sign_limit\",\"displayName\":\"sign_limit\",\"permissions\":{\"view\":[\"admin\"],\"edit\":[\"admin\"]},\"multivalued\":false},{\"name\":\"signature_level\",\"displayName\":\"signature_level\",\"permissions\":{\"view\":[\"admin\"],\"edit\":[\"admin\"]},\"multivalued\":false},{\"name\":\"account_closed_at\",\"displayName\":\"account_closed_at\",\"permissions\":{\"view\":[\"admin\"],\"edit\":[\"admin\"]},\"multivalued\":false}],\"unmanagedAttributePolicy\":\"ADMIN_EDIT\"}"
+          ]
+        }
+      }
+    ]
+  },
+  "users": [
+    {
+      "username": "director",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Анатолий",
+      "lastName": "Васин",
+      "email": "director@bbagent.local",
+      "attributes": {
+        "bank_client_id": ["2000000020"],
+        "bank_user_id": ["30700048"],
+        "position_id": ["1100000026"],
+        "sign_limit": ["1000000.00"],
+        "signature_level": ["FIRST"]
+      },
+      "realmRoles": ["CLIENT_ADMIN", "CLIENT_USER", "ultima"]
+    },
+    {
+      "username": "accountant",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Александр",
+      "lastName": "Васин",
+      "email": "accountant@bbagent.local",
+      "attributes": {
+        "bank_client_id": ["2000000020"],
+        "bank_user_id": ["30700047"],
+        "position_id": ["1100000025"],
+        "sign_limit": ["5000.00"],
+        "signature_level": ["FIRST"]
+      },
+      "realmRoles": ["CLIENT_ACCOUNTANT", "CLIENT_USER", "standard"]
+    },
+    {
+      "username": "viewer",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Иван",
+      "lastName": "Петров",
+      "email": "viewer@bbagent.local",
+      "attributes": {
+        "bank_client_id": ["2000000020"],
+        "bank_user_id": ["30700049"],
+        "position_id": ["1100000030"]
+      },
+      "realmRoles": ["CLIENT_USER", "free"]
+    },
+    {
+      "username": "bank_admin",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Bank",
+      "lastName": "Admin",
+      "email": "bank-admin@bbagent.local",
+      "realmRoles": ["BANK_ADMIN", "admin"]
+    }
+  ]
+}

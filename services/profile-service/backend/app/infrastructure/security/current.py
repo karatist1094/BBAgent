@@ -6,6 +6,7 @@ from fastapi.security import OAuth2AuthorizationCodeBearer
 from jwcrypto.common import JWException
 from jwcrypto.jwt import JWTExpired
 from keycloak import KeycloakInvalidTokenError, KeycloakOpenID
+from pydantic import ValidationError
 
 from app.common.configs.application import application_config
 from app.common.configs.keycloak import keycloak_config
@@ -42,6 +43,7 @@ async def _current(
 ) -> TokenInfoDTO:
     try:
         result = await keycloak_openid.a_decode_token(access_token)
+        dto = TokenInfoDTO.model_validate(result)
 
     except JWTExpired as exc:
         raise DecodeTokenError(
@@ -53,13 +55,11 @@ async def _current(
             description="Invalid access token",
             status_code=status.HTTP_401_UNAUTHORIZED,
         ) from exc
-    except ValueError as exc:
+    except (ValueError, ValidationError) as exc:
         raise DecodeTokenError(
             description="Malformed access token",
             status_code=status.HTTP_401_UNAUTHORIZED,
         ) from exc
-
-    dto = TokenInfoDTO.model_validate(result)
 
     request.state.user_context = UserContext(
         user_id=dto.sub,

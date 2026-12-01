@@ -11,6 +11,11 @@ class KeycloakConfig(BaseConfig):
     KC_ADMIN_ID: str = "admin"
     KC_CLIENT_SECRET: str = ""
     KC_ADMIN_SECRET: str = ""
+    KC_ADMIN_USERNAME: str = "admin"
+    KC_ADMIN_PASSWORD: str = ""
+    KC_VERIFY_SSL: bool = False
+    KC_BOOTSTRAP_ON_STARTUP: bool = True
+    KC_BOOTSTRAP_USER_PASSWORD: str = "bbagent-demo-123"
 
 
 keycloak_config = KeycloakConfig()

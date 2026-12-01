@@ -30,7 +30,7 @@ def celery_send_set_password_email(user_id: str) -> None:
         realm_name=keycloak_config.KC_REALM,
         client_id=keycloak_config.KC_ADMIN_ID,
         client_secret_key=keycloak_config.KC_ADMIN_SECRET,
-        verify=False,
+        verify=keycloak_config.KC_VERIFY_SSL,
         timeout=10,
         max_retries=3,
     )

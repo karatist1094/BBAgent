@@ -14,13 +14,16 @@ from app.container.build import async_container
 def setup_admin_application(container: AsyncContainer | None = None) -> FastAPI:
     container = container or async_container
 
+    swagger_ui_oauth: dict[str, object] = {
+        "clientId": keycloak_config.KC_CLIENT_ID,
+        "scopes": ["openid", "profile"],
+    }
+    if application_config.ENVIRONMENT != "prod":
+        swagger_ui_oauth["clientSecret"] = keycloak_config.KC_CLIENT_SECRET
+
     admin_app = FastAPI(
         version=application_config.PROJECT_VERSION,
-        swagger_ui_init_oauth={
-            "clientId": keycloak_config.KC_CLIENT_ID,
-            "clientSecret": keycloak_config.KC_CLIENT_SECRET,
-            "scopes": ["openid", "profile"],
-        },
+        swagger_ui_init_oauth=swagger_ui_oauth,
         title=f"{application_config.PROJECT_NAME_STR} - Admin",
         summary="Административный API Profile Service",
         description=(

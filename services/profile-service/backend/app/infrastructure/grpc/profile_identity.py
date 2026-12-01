@@ -65,10 +65,17 @@ class ProfileIdentityServicer(profile_identity_pb2_grpc.ProfileIdentityServicer)
     ) -> profile_identity_pb2.BankUserContext:
         del request
         invocation_metadata = context.invocation_metadata() or ()
-        metadata = {item.key.lower(): item.value for item in invocation_metadata}
+        metadata = {
+            item.key.lower(): item.value
+            for item in invocation_metadata
+            if isinstance(item.value, str)
+        }
+        request_id = metadata.get("x-request-id", "unknown")
         authorization = metadata.get("authorization", "")
         scheme, separator, access_token = authorization.partition(" ")
+        access_token = access_token.strip()
         if not separator or scheme.lower() != "bearer" or not access_token:
+            logger.warning("gRPC ResolveBankUser rejected missing bearer token | request_id={}", request_id)
             await context.abort(
                 grpc.StatusCode.UNAUTHENTICATED,
                 "Bearer access token is required",
@@ -84,12 +91,13 @@ class ProfileIdentityServicer(profile_identity_pb2_grpc.ProfileIdentityServicer)
             ValueError,
             ValidationError,
         ):
+            logger.warning("gRPC ResolveBankUser rejected invalid/expired token | request_id={}", request_id)
             await context.abort(
                 grpc.StatusCode.UNAUTHENTICATED,
                 "Access token is invalid or expired",
             )
         except (KeycloakAuthenticationError, KeycloakConnectionError, KeycloakError):
-            logger.exception("Keycloak token validation failed")
+            logger.exception("Keycloak token validation failed | request_id={}", request_id)
             await context.abort(
                 grpc.StatusCode.UNAVAILABLE,
                 "Identity provider is unavailable",
@@ -98,18 +106,32 @@ class ProfileIdentityServicer(profile_identity_pb2_grpc.ProfileIdentityServicer)
         try:
             user = await self._keycloak_admin.a_get_user(token.sub)
         except KeycloakGetError:
+            logger.warning(
+                "gRPC ResolveBankUser user not found | request_id={} | sub={}",
+                request_id,
+                token.sub,
+            )
             await context.abort(
                 grpc.StatusCode.UNAUTHENTICATED,
                 "Keycloak user does not exist",
             )
         except KeycloakError:
-            logger.exception("Failed to load Keycloak user profile")
+            logger.exception(
+                "Failed to load Keycloak user profile | request_id={} | sub={}",
+                request_id,
+                token.sub,
+            )
             await context.abort(
                 grpc.StatusCode.UNAVAILABLE,
                 "Identity profile is unavailable",
             )
 
         if not user.get("enabled", False):
+            logger.warning(
+                "gRPC ResolveBankUser disabled user | request_id={} | sub={}",
+                request_id,
+                token.sub,
+            )
             await context.abort(
                 grpc.StatusCode.PERMISSION_DENIED, "User account is disabled"
             )
@@ -120,6 +142,22 @@ class ProfileIdentityServicer(profile_identity_pb2_grpc.ProfileIdentityServicer)
         position_id = _integer_attribute(attributes, "position_id")
         roles = list(token.realm_access.roles)
         can_sign = bool({"CLIENT_ACCOUNTANT", "CLIENT_ADMIN"} & set(roles))
+
+        if bank_client_id is not None and bank_client_id <= 0:
+            await context.abort(
+                grpc.StatusCode.PERMISSION_DENIED,
+                "User has an invalid bank_client_id profile attribute",
+            )
+        if bank_user_id is not None and bank_user_id <= 0:
+            await context.abort(
+                grpc.StatusCode.PERMISSION_DENIED,
+                "User has an invalid bank_user_id profile attribute",
+            )
+        if position_id is not None and position_id <= 0:
+            await context.abort(
+                grpc.StatusCode.PERMISSION_DENIED,
+                "User has an invalid position_id profile attribute",
+            )
 
         # A platform admin may call mock controls without being mapped to a bank client.
         if bank_client_id is None and not ({"admin", "BANK_ADMIN"} & set(roles)):
@@ -154,6 +192,14 @@ class ProfileIdentityServicer(profile_identity_pb2_grpc.ProfileIdentityServicer)
                     "Signer has an invalid sign_limit profile attribute",
                 )
 
+        logger.info(
+            "gRPC ResolveBankUser resolved | request_id={} | sub={} | bank_client_id={} | can_sign={}",
+            request_id,
+            token.sub,
+            bank_client_id or 0,
+            can_sign,
+        )
+
         return profile_identity_pb2.BankUserContext(
             user_id=token.sub,
             username=token.preferred_username or user.get("username", ""),
@@ -173,7 +219,7 @@ async def start_profile_grpc_server() -> grpc.aio.Server:
         keycloak_config.KC_REALM,
         keycloak_config.KC_CLIENT_ID,
         keycloak_config.KC_CLIENT_SECRET,
-        verify=False,
+        verify=keycloak_config.KC_VERIFY_SSL,
         timeout=10,
         max_retries=3,
     )
@@ -182,7 +228,7 @@ async def start_profile_grpc_server() -> grpc.aio.Server:
         realm_name=keycloak_config.KC_REALM,
         client_id=keycloak_config.KC_ADMIN_ID,
         client_secret_key=keycloak_config.KC_ADMIN_SECRET,
-        verify=False,
+        verify=keycloak_config.KC_VERIFY_SSL,
         timeout=10,
         max_retries=3,
     )

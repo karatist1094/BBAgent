@@ -11,6 +11,7 @@ class ApplicationConfig(BaseConfig):
     APP_TIMEOUT: int = 15
     PROFILE_GRPC_HOST: str = "0.0.0.0"
     PROFILE_GRPC_PORT: int = 50051
+    POST_LOGOUT_REDIRECT_URI: str = "http://localhost:8001/docs"
 
     @property
     def is_test(self) -> bool:
