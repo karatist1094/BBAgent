@@ -11,9 +11,11 @@ test('search, repeat, sign and restore the bank status', async ({ page }) => {
   const payment = page.getByRole('region', { name: 'Карточка платежа' });
   await expect(payment.getByText('Ждёт подтверждения')).toBeVisible();
   await payment.getByRole('button', { name: 'Получить SMS-код' }).click();
+  await expect(payment.getByLabel('SMS-код')).toBeFocused();
   await payment.getByLabel('SMS-код').fill('000000');
   await payment.getByRole('button', { name: 'Подписать и отправить' }).click();
   await expect(payment.getByRole('alert')).toContainText('Код неверный');
+  await expect(payment.getByRole('button', { name: 'Получить SMS-код' })).toBeFocused();
   await payment.getByRole('button', { name: 'Получить SMS-код' }).click();
   await payment.getByLabel('SMS-код').fill('420156');
   await payment.getByRole('button', { name: 'Подписать и отправить' }).click();
@@ -21,6 +23,29 @@ test('search, repeat, sign and restore the bank status', async ({ page }) => {
   await page.reload();
   await expect(payment.getByText('Принят банком')).toBeVisible();
   await expect(payment.getByText('Подписан', { exact: false })).toBeVisible();
+});
+
+test('starts a new dialog and keeps earlier requests available at mobile width', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  const quickAction = page.getByRole('button', { name: 'Найти операцию' });
+  await expect(quickAction).toHaveCount(1);
+  await quickAction.click();
+  const chat = page.getByRole('region', { name: 'Переписка' });
+  await expect(chat.getByText('Найдено:', { exact: false })).toBeVisible();
+  await page.getByRole('button', { name: 'Новый диалог' }).click();
+  const message = page.getByRole('textbox', { name: 'Сообщение' });
+  await expect(message).toBeFocused();
+  await expect(chat.getByRole('article')).toHaveCount(0);
+  await page.reload();
+  await page.getByRole('button', { name: 'Показать историю' }).click();
+  await expect(chat.getByText('Найдено:', { exact: false })).toBeVisible();
+  await page.getByRole('button', { name: 'Скрыть историю' }).click();
+  const sent = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/chat'));
+  await message.fill('Сколько денег на расчётном счёте?');
+  await message.press('Enter');
+  expect((await sent).postDataJSON()).not.toHaveProperty('continuation_id');
+  await expect(chat.getByText('Доступно', { exact: false })).toBeVisible();
 });
 
 test('editing invalidates the challenge and cancellation stops the draft', async ({ page }) => {
