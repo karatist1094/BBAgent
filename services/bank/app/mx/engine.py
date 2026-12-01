@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import sqlite3
 from collections.abc import Callable
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -12,8 +11,18 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from psycopg import Connection
+
 from app.errors import BankError
-from app.mx.codec import PAIN, REPORT, RETURN, SCHEMA_NAMES, TRANSFER, InvalidMx, MxCodec
+from app.mx.codec import (
+    PAIN,
+    REPORT,
+    RETURN,
+    SCHEMA_NAMES,
+    TRANSFER,
+    InvalidMx,
+    MxCodec,
+)
 from app.mx.domain import (
     REASONS,
     STAGES,
@@ -79,15 +88,15 @@ class MxEngine:
         resolved = Path(env_dir) if env_dir else schema_dir
         self.codec = MxCodec(resolved)
 
-    def create_schema(self, db: sqlite3.Connection) -> None:
-        db.executescript(
+    def create_schema(self, db: Connection) -> None:
+        db.execute(
             """
             CREATE TABLE IF NOT EXISTS mx_payments (
-                document_id INTEGER PRIMARY KEY,
+                document_id BIGINT PRIMARY KEY,
                 payment_id TEXT NOT NULL UNIQUE,
                 trace_id TEXT NOT NULL UNIQUE,
                 run_id TEXT NOT NULL,
-                client_id INTEGER NOT NULL,
+                client_id BIGINT NOT NULL,
                 draft_version INTEGER NOT NULL DEFAULT 1,
                 state_version INTEGER NOT NULL DEFAULT 0,
                 mx_status TEXT NOT NULL,
@@ -99,13 +108,13 @@ class MxEngine:
                 recipient_name TEXT NOT NULL,
                 recipient_iban TEXT NOT NULL,
                 recipient_bic TEXT NOT NULL,
-                amount_minor INTEGER NOT NULL,
+                amount_minor BIGINT NOT NULL,
                 currency TEXT NOT NULL DEFAULT 'BYN',
                 purpose TEXT NOT NULL,
                 document_date TEXT NOT NULL,
                 signed_at TEXT,
-                signed_by INTEGER,
-                signed_digest BLOB,
+                signed_by BIGINT,
+                signed_digest BYTEA,
                 accepted_at TEXT,
                 settled_at TEXT,
                 credited_at TEXT,
@@ -123,14 +132,14 @@ class MxEngine:
                 payment_id TEXT NOT NULL,
                 version TEXT NOT NULL,
                 created_at TEXT NOT NULL,
-                xml BLOB NOT NULL,
+                xml BYTEA NOT NULL,
                 PRIMARY KEY (payment_id, version)
             );
             CREATE TABLE IF NOT EXISTS mx_ledger (
                 payment_id TEXT NOT NULL,
                 entry_type TEXT NOT NULL CHECK (entry_type IN ('DEBIT', 'CREDIT', 'REVERSAL', 'RETURN')),
                 iban TEXT NOT NULL,
-                amount_minor INTEGER NOT NULL,
+                amount_minor BIGINT NOT NULL,
                 booked_at TEXT NOT NULL,
                 PRIMARY KEY (payment_id, entry_type)
             );
@@ -139,7 +148,7 @@ class MxEngine:
                 direction TEXT NOT NULL CHECK (direction IN ('FORWARD', 'RETURN')),
                 debit_bic TEXT NOT NULL,
                 credit_bic TEXT NOT NULL,
-                amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+                amount_minor BIGINT NOT NULL CHECK (amount_minor > 0),
                 settled_at TEXT NOT NULL,
                 PRIMARY KEY (payment_id, direction)
             );
@@ -151,14 +160,14 @@ class MxEngine:
             );
             CREATE TABLE IF NOT EXISTS mx_review_actions (
                 payment_id TEXT PRIMARY KEY,
-                actor_id INTEGER NOT NULL,
+                actor_id BIGINT NOT NULL,
                 decision INTEGER NOT NULL CHECK (decision IN (0, 1)),
                 evidence_type TEXT NOT NULL,
                 reference TEXT NOT NULL,
                 reviewed_at TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS bank_outbox (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id BIGSERIAL PRIMARY KEY,
                 event_id TEXT NOT NULL UNIQUE,
                 run_id TEXT NOT NULL,
                 topic TEXT NOT NULL DEFAULT 'bank.events',
@@ -178,7 +187,7 @@ class MxEngine:
             """
         )
 
-    def clear_state(self, db: sqlite3.Connection) -> None:
+    def clear_state(self, db: Connection) -> None:
         for table in (
             "kafka_processed_commands",
             "bank_outbox",
@@ -193,7 +202,7 @@ class MxEngine:
 
     def enqueue_outbox_event(
         self,
-        db: sqlite3.Connection,
+        db: Connection,
         *,
         run_id: str,
         trace_id: str,
@@ -218,14 +227,14 @@ class MxEngine:
         }
         db.execute(
             """INSERT INTO bank_outbox(event_id, run_id, topic, envelope, created_at)
-               VALUES (?, ?, ?, ?, ?)""",
+               VALUES (%s, %s, %s, %s, %s)""",
             (eid, run_id, topic, _encode(envelope), ts),
         )
         return envelope
 
     def _payment_data_from_doc(
         self,
-        doc_row: sqlite3.Row,
+        doc_row: dict[str, Any],
         client_info: dict[str, Any],
         counterparty_meta: dict[str, Any] | None,
         today_iso: str,
@@ -255,18 +264,18 @@ class MxEngine:
 
     def ensure_draft(
         self,
-        db: sqlite3.Connection,
-        doc_row: sqlite3.Row,
+        db: Connection,
+        doc_row: dict[str, Any],
         client_info: dict[str, Any],
         counterparty_meta: dict[str, Any] | None,
         today_iso: str,
         *,
         run_id: str | None = None,
         trace_id: str | None = None,
-    ) -> sqlite3.Row:
+    ) -> dict[str, Any]:
         document_id = int(doc_row["id"])
         existing = db.execute(
-            "SELECT * FROM mx_payments WHERE document_id = ?", (document_id,)
+            "SELECT * FROM mx_payments WHERE document_id = %s", (document_id,)
         ).fetchone()
         data, screening, active = self._payment_data_from_doc(
             doc_row, client_info, counterparty_meta, today_iso
@@ -284,7 +293,7 @@ class MxEngine:
                     recipient_name, recipient_iban, recipient_bic,
                     amount_minor, currency, purpose, document_date,
                     screening, recipient_active
-                ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                ) VALUES (%s, %s, %s, %s, %s, %s, 0, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                 (
                     document_id,
                     payment_id,
@@ -308,16 +317,16 @@ class MxEngine:
                 ),
             )
             return db.execute(
-                "SELECT * FROM mx_payments WHERE document_id = ?", (document_id,)
+                "SELECT * FROM mx_payments WHERE document_id = %s", (document_id,)
             ).fetchone()
 
         db.execute(
             """UPDATE mx_payments
-               SET draft_version = ?, payer_name = ?, payer_iban = ?, payer_bic = ?,
-                   recipient_name = ?, recipient_iban = ?, recipient_bic = ?,
-                   amount_minor = ?, currency = ?, purpose = ?, document_date = ?,
-                   screening = ?, recipient_active = ?
-               WHERE document_id = ?""",
+               SET draft_version = %s, payer_name = %s, payer_iban = %s, payer_bic = %s,
+                   recipient_name = %s, recipient_iban = %s, recipient_bic = %s,
+                   amount_minor = %s, currency = %s, purpose = %s, document_date = %s,
+                   screening = %s, recipient_active = %s
+               WHERE document_id = %s""",
             (
                 draft_version,
                 data.payer.name,
@@ -336,10 +345,10 @@ class MxEngine:
             ),
         )
         return db.execute(
-            "SELECT * FROM mx_payments WHERE document_id = ?", (document_id,)
+            "SELECT * FROM mx_payments WHERE document_id = %s", (document_id,)
         ).fetchone()
 
-    def _row_payment_data(self, row: sqlite3.Row) -> PaymentData:
+    def _row_payment_data(self, row: dict[str, Any]) -> PaymentData:
         return PaymentData(
             payer=Party(row["payer_name"], row["payer_iban"], row["payer_bic"]),
             recipient=Party(row["recipient_name"], row["recipient_iban"], row["recipient_bic"]),
@@ -350,16 +359,16 @@ class MxEngine:
         )
 
     def _add_mx(
-        self, db: sqlite3.Connection, payment_id: str, version: str, at: str, xml: bytes
+        self, db: Connection, payment_id: str, version: str, at: str, xml: bytes
     ) -> None:
         db.execute(
-            "INSERT OR REPLACE INTO mx_messages(payment_id, version, created_at, xml) VALUES (?, ?, ?, ?)",
+            "INSERT INTO mx_messages(payment_id, version, created_at, xml) VALUES (%s, %s, %s, %s) ON CONFLICT (payment_id, version) DO UPDATE SET created_at = EXCLUDED.created_at, xml = EXCLUDED.xml",
             (payment_id, version, at, xml),
         )
 
     def _book(
         self,
-        db: sqlite3.Connection,
+        db: Connection,
         payment_id: str,
         entry_type: str,
         iban: str,
@@ -367,14 +376,14 @@ class MxEngine:
         at: str,
     ) -> None:
         db.execute(
-            """INSERT OR IGNORE INTO mx_ledger(payment_id, entry_type, iban, amount_minor, booked_at)
-               VALUES (?, ?, ?, ?, ?)""",
+            """INSERT INTO mx_ledger(payment_id, entry_type, iban, amount_minor, booked_at)
+               VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
             (payment_id, entry_type, iban, amount_minor, at),
         )
 
     def _transition(
         self,
-        db: sqlite3.Connection,
+        db: Connection,
         document_id: int,
         status: Status,
         at: str,
@@ -385,7 +394,7 @@ class MxEngine:
         emit_outbox: bool = True,
     ) -> dict[str, Any]:
         row = db.execute(
-            "SELECT * FROM mx_payments WHERE document_id = ?", (document_id,)
+            "SELECT * FROM mx_payments WHERE document_id = %s", (document_id,)
         ).fetchone()
         current_status = Status(row["mx_status"])
         version = int(row["state_version"]) + 1
@@ -393,18 +402,18 @@ class MxEngine:
             raise RuntimeError(f"Forbidden MX transition {current_status} -> {status}")
 
         previous = db.execute(
-            "SELECT envelope FROM mx_payment_events WHERE payment_id = ? AND state_version = ?",
+            "SELECT envelope FROM mx_payment_events WHERE payment_id = %s AND state_version = %s",
             (row["payment_id"], version - 1),
         ).fetchone()
         default_stage, label, next_step = STAGES[status]
         resolved_stage = stage or default_stage
         db.execute(
-            """UPDATE mx_payments SET mx_status = ?, state_version = ?, reason_code = ?, stage = ?
-               WHERE document_id = ?""",
+            """UPDATE mx_payments SET mx_status = %s, state_version = %s, reason_code = %s, stage = %s
+               WHERE document_id = %s""",
             (status.value, version, reason, resolved_stage, document_id),
         )
         updated = db.execute(
-            "SELECT * FROM mx_payments WHERE document_id = ?", (document_id,)
+            "SELECT * FROM mx_payments WHERE document_id = %s", (document_id,)
         ).fetchone()
 
         event_id = uuid4().hex
@@ -449,7 +458,7 @@ class MxEngine:
             "payload": payload,
         }
         db.execute(
-            "INSERT INTO mx_payment_events(payment_id, state_version, envelope) VALUES (?, ?, ?)",
+            "INSERT INTO mx_payment_events(payment_id, state_version, envelope) VALUES (%s, %s, %s)",
             (updated["payment_id"], version, _encode(envelope)),
         )
         if emit_outbox:
@@ -466,8 +475,8 @@ class MxEngine:
 
     def on_document_signed(
         self,
-        db: sqlite3.Connection,
-        doc_row: sqlite3.Row,
+        db: Connection,
+        doc_row: dict[str, Any],
         client_info: dict[str, Any],
         counterparty_meta: dict[str, Any] | None,
         today_iso: str,
@@ -496,7 +505,7 @@ class MxEngine:
             pain_xml = self.codec.initiation(data, payment_id, signed_iso)
         except InvalidMx:
             db.execute(
-                "UPDATE mx_payments SET signed_at = ?, signed_by = ?, signed_digest = ? WHERE payment_id = ?",
+                "UPDATE mx_payments SET signed_at = %s, signed_by = %s, signed_digest = %s WHERE payment_id = %s",
                 (signed_iso, signer_id, digest, payment_id),
             )
             return self._transition(
@@ -511,7 +520,7 @@ class MxEngine:
 
         self._add_mx(db, payment_id, PAIN, signed_iso, pain_xml)
         db.execute(
-            "UPDATE mx_payments SET signed_at = ?, signed_by = ?, signed_digest = ? WHERE payment_id = ?",
+            "UPDATE mx_payments SET signed_at = %s, signed_by = %s, signed_digest = %s WHERE payment_id = %s",
             (signed_iso, signer_id, digest, payment_id),
         )
 
@@ -540,7 +549,7 @@ class MxEngine:
         self._add_mx(db, payment_id, TRANSFER, now_iso, transfer_xml)
         self._book(db, payment_id, "DEBIT", data.payer.iban, -data.amount_minor, now_iso)
         db.execute(
-            "UPDATE mx_payments SET accepted_at = ? WHERE payment_id = ?",
+            "UPDATE mx_payments SET accepted_at = %s WHERE payment_id = %s",
             (now_iso, payment_id),
         )
         return self._transition(
@@ -553,8 +562,8 @@ class MxEngine:
 
     def on_document_executed(
         self,
-        db: sqlite3.Connection,
-        doc_row: sqlite3.Row,
+        db: Connection,
+        doc_row: dict[str, Any],
         client_info: dict[str, Any],
         counterparty_meta: dict[str, Any] | None,
         today_iso: str,
@@ -569,7 +578,7 @@ class MxEngine:
         if mx_row["mx_status"] in (Status.DRAFT.value, Status.SIGNED.value):
             if not mx_row["signed_at"]:
                 db.execute(
-                    "UPDATE mx_payments SET signed_at = ?, accepted_at = ? WHERE payment_id = ?",
+                    "UPDATE mx_payments SET signed_at = %s, accepted_at = %s WHERE payment_id = %s",
                     (now_iso, now_iso, payment_id),
                 )
             self._add_mx(db, payment_id, PAIN, now_iso, self.codec.initiation(data, payment_id, now_iso))
@@ -579,13 +588,13 @@ class MxEngine:
             self._book(db, payment_id, "DEBIT", data.payer.iban, -data.amount_minor, now_iso)
             self._transition(db, document_id, Status.ACCEPTED, now_iso, balance_after)
             mx_row = db.execute(
-                "SELECT * FROM mx_payments WHERE document_id = ?", (document_id,)
+                "SELECT * FROM mx_payments WHERE document_id = %s", (document_id,)
             ).fetchone()
 
         if mx_row["mx_status"] == Status.ACCEPTED.value:
             self._transition(db, document_id, Status.SENT, now_iso, balance_after)
             mx_row = db.execute(
-                "SELECT * FROM mx_payments WHERE document_id = ?", (document_id,)
+                "SELECT * FROM mx_payments WHERE document_id = %s", (document_id,)
             ).fetchone()
 
         if mx_row["mx_status"] == Status.SENT.value:
@@ -593,30 +602,30 @@ class MxEngine:
                 db, payment_id, REPORT, now_iso, self.codec.report(payment_id, now_iso, accepted=True)
             )
             db.execute(
-                """INSERT OR IGNORE INTO mx_settlements(payment_id, direction, debit_bic, credit_bic, amount_minor, settled_at)
-                   VALUES (?, 'FORWARD', ?, ?, ?, ?)""",
+                """INSERT INTO mx_settlements(payment_id, direction, debit_bic, credit_bic, amount_minor, settled_at)
+                   VALUES (%s, 'FORWARD', %s, %s, %s, %s) ON CONFLICT (payment_id, direction) DO NOTHING""",
                 (payment_id, data.payer.bic, data.recipient.bic, data.amount_minor, now_iso),
             )
             db.execute(
-                "UPDATE mx_payments SET settled_at = ? WHERE payment_id = ?", (now_iso, payment_id)
+                "UPDATE mx_payments SET settled_at = %s WHERE payment_id = %s", (now_iso, payment_id)
             )
             self._transition(db, document_id, Status.SETTLED, now_iso, balance_after)
             mx_row = db.execute(
-                "SELECT * FROM mx_payments WHERE document_id = ?", (document_id,)
+                "SELECT * FROM mx_payments WHERE document_id = %s", (document_id,)
             ).fetchone()
 
         if mx_row["mx_status"] == Status.SETTLED.value:
             self._book(db, payment_id, "CREDIT", data.recipient.iban, data.amount_minor, now_iso)
             db.execute(
-                "UPDATE mx_payments SET credited_at = ? WHERE payment_id = ?", (now_iso, payment_id)
+                "UPDATE mx_payments SET credited_at = %s WHERE payment_id = %s", (now_iso, payment_id)
             )
             self._transition(db, document_id, Status.CREDITED, now_iso, balance_after)
             self._reconcile(db, document_id, now_iso, balance_after)
 
     def on_document_rejected(
         self,
-        db: sqlite3.Connection,
-        doc_row: sqlite3.Row,
+        db: Connection,
+        doc_row: dict[str, Any],
         client_info: dict[str, Any],
         counterparty_meta: dict[str, Any] | None,
         today_iso: str,
@@ -639,7 +648,7 @@ class MxEngine:
         )
         has_debit = (
             db.execute(
-                "SELECT 1 FROM mx_ledger WHERE payment_id = ? AND entry_type = 'DEBIT'",
+                "SELECT 1 FROM mx_ledger WHERE payment_id = %s AND entry_type = 'DEBIT'",
                 (payment_id,),
             ).fetchone()
             is not None
@@ -658,8 +667,8 @@ class MxEngine:
 
     def on_document_cancelled(
         self,
-        db: sqlite3.Connection,
-        doc_row: sqlite3.Row,
+        db: Connection,
+        doc_row: dict[str, Any],
         client_info: dict[str, Any],
         counterparty_meta: dict[str, Any] | None,
         today_iso: str,
@@ -682,14 +691,14 @@ class MxEngine:
 
     def advance_one_stage(
         self,
-        db: sqlite3.Connection,
-        doc_row: sqlite3.Row,
+        db: Connection,
+        doc_row: dict[str, Any],
         client_info: dict[str, Any],
         counterparty_meta: dict[str, Any] | None,
         today_iso: str,
         current_balance: str,
-        on_credit: Callable[[sqlite3.Connection, int], str],
-        on_reject_or_return: Callable[[sqlite3.Connection, int, str], str],
+        on_credit: Callable[[Connection, int], str],
+        on_reject_or_return: Callable[[Connection, int, str], str],
     ) -> dict[str, Any]:
         document_id = int(doc_row["id"])
         mx_row = self.ensure_draft(db, doc_row, client_info, counterparty_meta, today_iso)
@@ -728,12 +737,12 @@ class MxEngine:
                 )
             else:
                 db.execute(
-                    """INSERT OR IGNORE INTO mx_settlements(payment_id, direction, debit_bic, credit_bic, amount_minor, settled_at)
-                       VALUES (?, 'FORWARD', ?, ?, ?, ?)""",
+                    """INSERT INTO mx_settlements(payment_id, direction, debit_bic, credit_bic, amount_minor, settled_at)
+                       VALUES (%s, 'FORWARD', %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
                     (payment_id, data.payer.bic, data.recipient.bic, data.amount_minor, now_iso),
                 )
                 db.execute(
-                    "UPDATE mx_payments SET settled_at = ? WHERE payment_id = ?",
+                    "UPDATE mx_payments SET settled_at = %s WHERE payment_id = %s",
                     (now_iso, payment_id),
                 )
                 self._transition(db, document_id, Status.SETTLED, now_iso, current_balance)
@@ -757,7 +766,7 @@ class MxEngine:
             else:
                 self._book(db, payment_id, "CREDIT", data.recipient.iban, data.amount_minor, now_iso)
                 db.execute(
-                    "UPDATE mx_payments SET credited_at = ? WHERE payment_id = ?",
+                    "UPDATE mx_payments SET credited_at = %s WHERE payment_id = %s",
                     (now_iso, payment_id),
                 )
                 balance_after = on_credit(db, document_id)
@@ -765,13 +774,13 @@ class MxEngine:
                 self._reconcile(db, document_id, now_iso, balance_after)
         elif status == Status.RETURN_PENDING:
             db.execute(
-                """INSERT OR IGNORE INTO mx_settlements(payment_id, direction, debit_bic, credit_bic, amount_minor, settled_at)
-                   VALUES (?, 'RETURN', ?, ?, ?, ?)""",
+                """INSERT INTO mx_settlements(payment_id, direction, debit_bic, credit_bic, amount_minor, settled_at)
+                   VALUES (%s, 'RETURN', %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
                 (payment_id, data.recipient.bic, data.payer.bic, data.amount_minor, now_iso),
             )
             self._book(db, payment_id, "RETURN", data.payer.iban, data.amount_minor, now_iso)
             db.execute(
-                "UPDATE mx_payments SET returned_at = ? WHERE payment_id = ?",
+                "UPDATE mx_payments SET returned_at = %s WHERE payment_id = %s",
                 (now_iso, payment_id),
             )
             balance_after = on_reject_or_return(db, document_id, "ACCOUNT_CLOSED")
@@ -794,8 +803,8 @@ class MxEngine:
 
     def review_held(
         self,
-        db: sqlite3.Connection,
-        doc_row: sqlite3.Row,
+        db: Connection,
+        doc_row: dict[str, Any],
         client_info: dict[str, Any],
         counterparty_meta: dict[str, Any] | None,
         today_iso: str,
@@ -804,8 +813,8 @@ class MxEngine:
         evidence_type: str,
         reference: str,
         balance_after: str,
-        on_approved: Callable[[sqlite3.Connection, int], None],
-        on_rejected: Callable[[sqlite3.Connection, int, str], None],
+        on_approved: Callable[[Connection, int], None],
+        on_rejected: Callable[[Connection, int, str], None],
     ) -> dict[str, Any]:
         document_id = int(doc_row["id"])
         mx_row = self.ensure_draft(db, doc_row, client_info, counterparty_meta, today_iso)
@@ -816,7 +825,7 @@ class MxEngine:
                 "Платёж уже обработан или не ожидает проверки документов",
             )
         prior = db.execute(
-            "SELECT payment_id FROM mx_review_actions WHERE payment_id = ?",
+            "SELECT payment_id FROM mx_review_actions WHERE payment_id = %s",
             (mx_row["payment_id"],),
         ).fetchone()
         if prior is not None:
@@ -828,7 +837,7 @@ class MxEngine:
         data = self._row_payment_data(mx_row)
         db.execute(
             """INSERT INTO mx_review_actions(payment_id, actor_id, decision, evidence_type, reference, reviewed_at)
-               VALUES (?, ?, ?, ?, ?, ?)""",
+               VALUES (%s, %s, %s, %s, %s, %s)""",
             (payment_id, actor_id, int(approved), evidence_type, reference, now_iso),
         )
         if approved:
@@ -838,7 +847,7 @@ class MxEngine:
             )
             self._book(db, payment_id, "DEBIT", data.payer.iban, -data.amount_minor, now_iso)
             db.execute(
-                "UPDATE mx_payments SET accepted_at = ? WHERE payment_id = ?",
+                "UPDATE mx_payments SET accepted_at = %s WHERE payment_id = %s",
                 (now_iso, payment_id),
             )
             self._transition(db, document_id, Status.ACCEPTED, now_iso, balance_after)
@@ -856,17 +865,17 @@ class MxEngine:
         return self.get_summary(db, int(mx_row["client_id"]), document_id)
 
     def _reconcile(
-        self, db: sqlite3.Connection, document_id: int, now_iso: str, balance_after: str
+        self, db: Connection, document_id: int, now_iso: str, balance_after: str
     ) -> None:
         row = db.execute(
-            "SELECT * FROM mx_payments WHERE document_id = ?", (document_id,)
+            "SELECT * FROM mx_payments WHERE document_id = %s", (document_id,)
         ).fetchone()
         payment_id = row["payment_id"]
         data = self._row_payment_data(row)
         entries = {
             item["entry_type"]: (item["iban"], int(item["amount_minor"]))
             for item in db.execute(
-                "SELECT entry_type, iban, amount_minor FROM mx_ledger WHERE payment_id = ?",
+                "SELECT entry_type, iban, amount_minor FROM mx_ledger WHERE payment_id = %s",
                 (payment_id,),
             )
         }
@@ -877,7 +886,7 @@ class MxEngine:
                 int(item["amount_minor"]),
             )
             for item in db.execute(
-                "SELECT direction, debit_bic, credit_bic, amount_minor FROM mx_settlements WHERE payment_id = ?",
+                "SELECT direction, debit_bic, credit_bic, amount_minor FROM mx_settlements WHERE payment_id = %s",
                 (payment_id,),
             )
         }
@@ -899,7 +908,7 @@ class MxEngine:
                 data.amount_minor,
             )
         report = db.execute(
-            "SELECT xml, created_at FROM mx_messages WHERE payment_id = ? AND version = ?",
+            "SELECT xml, created_at FROM mx_messages WHERE payment_id = %s AND version = %s",
             (payment_id, REPORT),
         ).fetchone()
         confirmed = False
@@ -915,7 +924,7 @@ class MxEngine:
                 confirmed = False
         matched = confirmed and entries == expected_entries and placements == expected_placements
         db.execute(
-            "UPDATE mx_payments SET reconciliation = ? WHERE payment_id = ?",
+            "UPDATE mx_payments SET reconciliation = %s WHERE payment_id = %s",
             ("MATCHED" if matched else "EXCEPTION", payment_id),
         )
         self._transition(
@@ -929,10 +938,10 @@ class MxEngine:
         )
 
     def get_summary(
-        self, db: sqlite3.Connection, client_id: int, document_id: int
+        self, db: Connection, client_id: int, document_id: int
     ) -> dict[str, Any]:
         row = db.execute(
-            "SELECT * FROM mx_payments WHERE client_id = ? AND document_id = ?",
+            "SELECT * FROM mx_payments WHERE client_id = %s AND document_id = %s",
             (client_id, document_id),
         ).fetchone()
         if row is None:
@@ -941,7 +950,7 @@ class MxEngine:
         mx_versions = [
             item["version"]
             for item in db.execute(
-                "SELECT version FROM mx_messages WHERE payment_id = ? ORDER BY created_at, version",
+                "SELECT version FROM mx_messages WHERE payment_id = %s ORDER BY created_at, version",
                 (payment_id,),
             )
         ]
@@ -953,7 +962,7 @@ class MxEngine:
                 "at": item["booked_at"],
             }
             for item in db.execute(
-                "SELECT entry_type, iban, amount_minor, booked_at FROM mx_ledger WHERE payment_id = ? ORDER BY booked_at, entry_type",
+                "SELECT entry_type, iban, amount_minor, booked_at FROM mx_ledger WHERE payment_id = %s ORDER BY booked_at, entry_type",
                 (payment_id,),
             )
         ]
@@ -966,7 +975,7 @@ class MxEngine:
                 "settled_at": item["settled_at"],
             }
             for item in db.execute(
-                "SELECT direction, debit_bic, credit_bic, amount_minor, settled_at FROM mx_settlements WHERE payment_id = ? ORDER BY settled_at",
+                "SELECT direction, debit_bic, credit_bic, amount_minor, settled_at FROM mx_settlements WHERE payment_id = %s ORDER BY settled_at",
                 (payment_id,),
             )
         ]
@@ -1004,18 +1013,18 @@ class MxEngine:
         }
 
     def get_xml(
-        self, db: sqlite3.Connection, client_id: int, document_id: int, version: str
+        self, db: Connection, client_id: int, document_id: int, version: str
     ) -> bytes:
         if version not in SCHEMA_NAMES:
             raise BankError(404, "MX_NOT_FOUND", "Сообщение MX не найдено")
         row = db.execute(
-            "SELECT payment_id FROM mx_payments WHERE client_id = ? AND document_id = ?",
+            "SELECT payment_id FROM mx_payments WHERE client_id = %s AND document_id = %s",
             (client_id, document_id),
         ).fetchone()
         if row is None:
             raise BankError(404, "MX_NOT_FOUND", "MX запись не найдена")
         msg = db.execute(
-            "SELECT xml FROM mx_messages WHERE payment_id = ? AND version = ?",
+            "SELECT xml FROM mx_messages WHERE payment_id = %s AND version = %s",
             (row["payment_id"], version),
         ).fetchone()
         if msg is None:
@@ -1023,17 +1032,17 @@ class MxEngine:
         return bytes(msg["xml"])
 
     def get_events(
-        self, db: sqlite3.Connection, client_id: int, document_id: int, after: int = 0
+        self, db: Connection, client_id: int, document_id: int, after: int = 0
     ) -> list[dict[str, Any]]:
         row = db.execute(
-            "SELECT payment_id FROM mx_payments WHERE client_id = ? AND document_id = ?",
+            "SELECT payment_id FROM mx_payments WHERE client_id = %s AND document_id = %s",
             (client_id, document_id),
         ).fetchone()
         if row is None:
             return []
         rows = db.execute(
             """SELECT envelope FROM mx_payment_events
-               WHERE payment_id = ? AND state_version > ?
+               WHERE payment_id = %s AND state_version > %s
                ORDER BY state_version LIMIT 100""",
             (row["payment_id"], after),
         ).fetchall()

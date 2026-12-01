@@ -1,14 +1,15 @@
 import json
-import sqlite3
 from uuid import uuid4
+
+import psycopg
 
 from .domain import REASONS, STAGES, TRANSITIONS, Status, money_text
 from .storage import encode, owned_account, payment_data
 
 
 def transition(
-    db: sqlite3.Connection,
-    payment: sqlite3.Row,
+    db: psycopg.Connection[dict],
+    payment: dict,
     status: Status,
     at: str,
     *,
@@ -21,16 +22,16 @@ def transition(
             f"Forbidden payment transition {payment['status']} → {status}"
         )
     previous = db.execute(
-        "SELECT envelope FROM payment_events WHERE payment_id = ? AND state_version = ?",
+        "SELECT envelope FROM payment_events WHERE payment_id = %s AND state_version = %s",
         (payment["payment_id"], version - 1),
     ).fetchone()
     db.execute(
-        """UPDATE payments SET status = ?, state_version = ?, reason_code = ?
-           WHERE payment_id = ?""",
+        """UPDATE payments SET status = %s, state_version = %s, reason_code = %s
+           WHERE payment_id = %s""",
         (status, version, reason, payment["payment_id"]),
     )
     row = db.execute(
-        "SELECT * FROM payments WHERE payment_id = ?", (payment["payment_id"],)
+        "SELECT * FROM payments WHERE payment_id = %s", (payment["payment_id"],)
     ).fetchone()
     default_stage, label, next_step = STAGES[status]
     data = payment_data(row)
@@ -72,15 +73,15 @@ def transition(
         },
     }
     db.execute(
-        "INSERT INTO payment_events(payment_id, state_version, envelope) VALUES (?, ?, ?)",
+        "INSERT INTO payment_events(payment_id, state_version, envelope) VALUES (%s, %s, %s)",
         (row["payment_id"], version, encode(event)),
     )
 
 
-def events_after(db: sqlite3.Connection, payment_id: str, after: int) -> list[dict]:
+def events_after(db: psycopg.Connection[dict], payment_id: str, after: int) -> list[dict]:
     rows = db.execute(
-        """SELECT envelope FROM payment_events WHERE payment_id = ? AND state_version > ?
-           ORDER BY state_version LIMIT ?""",
+        """SELECT envelope FROM payment_events WHERE payment_id = %s AND state_version > %s
+           ORDER BY state_version LIMIT %s""",
         (payment_id, after, 100),
     ).fetchall()
     return [json.loads(row["envelope"]) for row in rows]

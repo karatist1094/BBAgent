@@ -99,7 +99,7 @@ public class LiveLlmClient implements LlmClient {
 
         URI endpointUri = allowlistValidator.validateAndResolve(properties);
         String endpointSummary = allowlistValidator.safeEndpointSummary(endpointUri);
-        byte[] payload = serializeRequest(prompt);
+        byte[] payload = serializeRequest(prompt, endpointUri);
 
         long startNanos = System.nanoTime();
         log.debug(
@@ -118,6 +118,12 @@ public class LiveLlmClient implements LlmClient {
 
             if (properties.hasApiKey()) {
                 requestSpec.header(resolveAuthHeaderName(), formatAuthHeaderValue());
+            }
+            if (properties.getHttpReferer() != null && !properties.getHttpReferer().isBlank()) {
+                requestSpec.header("HTTP-Referer", properties.getHttpReferer().trim());
+            }
+            if (properties.getXTitle() != null && !properties.getXTitle().isBlank()) {
+                requestSpec.header("X-Title", properties.getXTitle().trim());
             }
 
             return requestSpec
@@ -181,19 +187,23 @@ public class LiveLlmClient implements LlmClient {
         try {
             properties.resolvedReadTimeout();
             properties.resolvedConnectTimeout();
+            properties.resolvedMaxTokens();
         } catch (IllegalArgumentException ex) {
-            throw new LlmUnavailableException("LLM timeout configuration must be positive");
+            throw new LlmUnavailableException("LLM configuration invalid: " + ex.getMessage());
         }
     }
 
-    private byte[] serializeRequest(LlmPrompt prompt) {
+    private byte[] serializeRequest(LlmPrompt prompt, URI endpointUri) {
         Prompt chatPrompt = new Prompt(List.of(
                 new SystemMessage(prompt.systemInstructions()),
                 new UserMessage(prompt.contextPayload())
         ));
         OpenAiChatProtocol.ResponseFormat responseFormat = null;
-        if (properties.getResponseFormatType() != null && !properties.getResponseFormatType().isBlank()) {
-            responseFormat = new OpenAiChatProtocol.ResponseFormat(properties.getResponseFormatType().trim());
+        String format = properties.getResponseFormatType();
+        if (format != null && !format.isBlank()) {
+            format = format.trim();
+            responseFormat = new OpenAiChatProtocol.ResponseFormat(format,
+                    "json_schema".equals(format) ? StepResponseSchema.forPrompt(prompt.metadata()) : null);
         }
         OpenAiChatProtocol.ChatCompletionRequest requestBody = new OpenAiChatProtocol.ChatCompletionRequest(
                 properties.getModel().trim(),
@@ -201,9 +211,13 @@ public class LiveLlmClient implements LlmClient {
                         .map(message -> new OpenAiChatProtocol.ChatMessage(
                                 message.getMessageType().getValue(), message.getText()))
                         .toList(),
-                properties.getTemperature(),
+                properties.resolvedTemperature(),
+                properties.resolvedMaxTokens(),
                 false,
-                responseFormat
+                responseFormat,
+                ContourAllowlistValidator.isOpenRouter(endpointUri)
+                        ? new OpenAiChatProtocol.ProviderPolicy(true, "deny",
+                                "json_schema".equals(format) ? true : null) : null
         );
         try {
             return objectMapper.writeValueAsBytes(requestBody);

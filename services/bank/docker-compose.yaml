@@ -3,17 +3,17 @@ services:
     build:
       context: .
     environment:
-      BANK_DB_PATH: /app/data/mock_bank.sqlite3
+      BANK_DB_URL: ${BANK_DB_URL:?Configure the PostgreSQL DSN reachable from the bank container}
       BANK_OTP_CODE: ${BANK_OTP_CODE:-123456}
       BANK_OTP_TTL_SECONDS: ${BANK_OTP_TTL_SECONDS:-300}
       BANK_SEED_PATH: /app/app/data/seed.json
       PROFILE_GRPC_TARGET: ${PROFILE_GRPC_TARGET:-backend:50051}
       BANK_KAFKA_BOOTSTRAP: ${BANK_KAFKA_BOOTSTRAP:-}
       BANK_RATE_LIMIT: ${BANK_RATE_LIMIT:-100/minute}
+      BANK_ALLOW_FAULT_INJECTION: ${BANK_ALLOW_FAULT_INJECTION:-false}
+      BANK_ALLOW_SCENARIO_RESET: ${BANK_ALLOW_SCENARIO_RESET:-false}
     ports:
       - "${BANK_PORT:-${MOCK_BANK_PORT:-8002}}:8000"
-    volumes:
-      - bank-data:/app/data
     networks:
       - profile-grpc
     restart: unless-stopped
@@ -26,10 +26,6 @@ services:
       interval: 10s
       timeout: 3s
       retries: 5
-
-volumes:
-  bank-data:
-    name: ${BANK_DATA_VOLUME:-mock-bank_mock-bank-data}
 
 networks:
   profile-grpc:

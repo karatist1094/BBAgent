@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from pathlib import Path
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -38,9 +37,9 @@ def _cmd(
 
 
 
-def test_kafka_balance_requires_bound_client(tmp_path: Path, monkeypatch) -> None:
+def test_kafka_balance_requires_bound_client(bank_store: BankStore, monkeypatch) -> None:
     monkeypatch.delenv("BANK_OWNER_CLIENT_MAP", raising=False)
-    store = BankStore(tmp_path / "tenant.sqlite3")
+    store = bank_store
     try:
         processor = KafkaCommandProcessor(store)
         store.apply_scenario("S4")
@@ -58,8 +57,8 @@ def test_kafka_balance_requires_bound_client(tmp_path: Path, monkeypatch) -> Non
         store.close()
 
 
-def test_kafka_commands_read_forecast_and_idempotency(tmp_path: Path) -> None:
-    store = BankStore(tmp_path / "kafka.sqlite3")
+def test_kafka_commands_read_forecast_and_idempotency(bank_store: BankStore) -> None:
+    store = bank_store
     try:
         proc = KafkaCommandProcessor(store)
 
@@ -122,9 +121,9 @@ def test_kafka_commands_read_forecast_and_idempotency(tmp_path: Path) -> None:
 
 
 def test_kafka_create_edit_cancel_draft_and_s7_pol003_and_http_sign_outbox(
-    tmp_path: Path,
+    bank_store: BankStore,
 ) -> None:
-    store = BankStore(tmp_path / "kafka_flow.sqlite3")
+    store = bank_store
 
     class _FakeProfile:
         async def resolve_user(self, access_token: str, request_id: str) -> BankUser:

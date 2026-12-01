@@ -240,6 +240,8 @@ class DraftArguments(BaseModel):
     purpose: str = Field(min_length=1, max_length=210)
     execution_date: str | None = None
     source_document_id: str | None = None
+    min_balance: str | None = None
+    reserve_amount: str | None = None
 
     @field_validator("account_id", "counterparty_id", "purpose")
     @classmethod
@@ -252,6 +254,20 @@ class DraftArguments(BaseModel):
         if not POSITIVE_MONEY_PATTERN.match(value):
             raise ValueError("amount must be strictly positive decimal string")
         return value
+
+    @field_validator("min_balance", "reserve_amount")
+    @classmethod
+    def _valid_min_balance(cls, value: str | None) -> str | None:
+        if value is not None and not NON_NEGATIVE_MONEY_PATTERN.match(value):
+            raise ValueError("min_balance must be non-negative decimal string")
+        return value
+
+    @model_validator(mode="after")
+    def _normalize_reserve(self) -> DraftArguments:
+        if self.min_balance is None and self.reserve_amount is not None:
+            self.min_balance = self.reserve_amount
+        self.reserve_amount = None
+        return self
 
     @field_validator("currency")
     @classmethod

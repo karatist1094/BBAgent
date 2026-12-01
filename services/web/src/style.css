@@ -164,7 +164,12 @@ dd { margin: 0; font-weight: 500; font-variant-numeric: tabular-nums; }
 .explain li { padding-bottom: 8px; }
 .explain li > * { display: block; }
 .explain li time { color: var(--on-surface-variant); font-size: .875rem; }
-.choice { margin: 8px 8px 0 0; }
+.choice { margin: 8px 8px 0 0; display: inline-flex; align-items: center; gap: 6px; }
+.choice-id { font-size: .75rem; opacity: .75; }
+.source-link { min-height: auto; padding: 2px 6px; font-size: .8125rem; }
+.mx-details { margin-top: 8px; }
+.mx-details ul { margin: 4px 0 8px; padding-left: 20px; }
+.mx-details li { margin-bottom: 4px; }
 .error { color: var(--error); }
 .hint, .forecast p { color: var(--on-surface-variant); font-size: .875rem; }
 .payment label { display: grid; gap: 4px; margin-top: 12px; font-size: .875rem; font-weight: 600; }
@@ -211,6 +216,8 @@ footer > .error { margin-bottom: 8px; }
 }
 .composer textarea::placeholder { color: var(--on-surface-variant); }
 .composer button { display: grid; place-items: center; width: 48px; padding: 0; flex: none; }
+.composer .mic-button { background: transparent; color: var(--primary); --state-color: var(--primary); }
+.composer .mic-button.recording { background: var(--error); color: #fff; --state-color: #fff; }
 
 .session-screen {
   display: grid;

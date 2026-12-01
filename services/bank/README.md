@@ -35,7 +35,7 @@ docker compose up --build
 
 Mock-bank: `http://localhost:8002`; liveness: `/health`; protected readiness: `/health/ready` (Swagger/OpenAPI `/docs`, `/redoc`, `/openapi.json` отключены). В Compose он вызывает profile-service по `backend:50051`; gRPC profile identity доступен на loopback хоста (`localhost:50051`) для локальной разработки. При задании `BANK_KAFKA_BOOTSTRAP` сервис запускает consumer `bank.commands` и outbox-издатель `bank.events`.
 
-SQLite хранится в `data/mock_bank.sqlite3`, исходные фикстуры — `app/data/seed.json`. Для чистого прогона используйте `POST /admin/reset`.
+Задайте `BANK_DB_URL` для PostgreSQL 17. Для локального кластера используйте `docker compose up -d app_postgres` из корня проекта. Исходные фикстуры хранятся в `app/data/seed.json`. Для чистого прогона на тестовом стенде используйте `POST /admin/reset`.
 
 ## API по спецификациям архива
 

@@ -1,67 +1,120 @@
 import asyncio
 import base64
 import binascii
+import hashlib
 import json
 import logging
 import os
+import re
 import secrets
-import sqlite3
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlencode, urlsplit
 from uuid import UUID, uuid4
 
 import httpx
+import psycopg
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from slowapi import Limiter
+from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
+from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.formparsers import MultiPartException, MultiPartParser
 
+from .db import MemoryWebStore, PostgresWebStore
 from .demo import run_demo
 
+_IBAN_RE = re.compile(r"\b([A-Z]{2}\d{2}[A-Z0-9]{4,24})([A-Z0-9]{4})\b")
+_PHONE_RE = re.compile(r"(?:\+?375|80)[\s\-()]*(?:\d{2})[\s\-()]*\d{3}[\s\-]*\d{2}[\s\-]*\d{2}")
+_UNP_RE = re.compile(r"\b\d{9}\b")
+
+
+def mask_pii(text: str) -> str:
+    """Mask IBANs, Belarusian phone numbers, and 9-digit UNP values for safe logging."""
+    masked = _IBAN_RE.sub(lambda m: f"{m.group(1)[:4]}****{m.group(2)}", text)
+    masked = _PHONE_RE.sub("+375****", masked)
+    masked = _UNP_RE.sub("***UNP***", masked)
+    return masked
+
+
+class _PiiMaskingFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, str):
+            record.msg = mask_pii(record.msg)
+        if record.args:
+            if isinstance(record.args, tuple):
+                record.args = tuple(mask_pii(a) if isinstance(a, str) else a for a in record.args)
+            elif isinstance(record.args, dict):
+                record.args = {k: (mask_pii(v) if isinstance(v, str) else v) for k, v in record.args.items()}
+        return True
+
+
 logger = logging.getLogger("bbagent.web")
+logger.addFilter(_PiiMaskingFilter())
 
 BROKERS = os.getenv("BBAGENT_KAFKA", "").strip()
 BANK_URL = os.getenv("BBAGENT_BANK_URL", "").strip().rstrip("/")
 PROFILE_URL = os.getenv("BBAGENT_PROFILE_URL", "").strip().rstrip("/")
+VOICE_URL = os.getenv("BBAGENT_VOICE_URL", "http://voice:8000/transcribe").strip()
+VOICE_URL = VOICE_URL.rstrip("/")
+if not VOICE_URL.endswith("/transcribe"):
+    VOICE_URL += "/transcribe"
 COOKIE = "bbagent_bank" if BROKERS else "bbagent"
-DB_PATH = os.getenv("BBAGENT_DB", "web-bank.sqlite3" if BROKERS else "web.sqlite3")
-if DB_PATH != ":memory:" and not DB_PATH.startswith("file:"):
-    Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
+OIDC_COOKIE = "__Host-bbagent_oidc"
+OIDC_AUTH_URL = os.getenv("BBAGENT_OIDC_AUTH_URL", "").strip()
+OIDC_REDIRECT_URI = os.getenv("BBAGENT_OIDC_REDIRECT_URI", "").strip()
+if OIDC_AUTH_URL or OIDC_REDIRECT_URI:
+    redirects = [urlsplit(value) for value in (OIDC_AUTH_URL, OIDC_REDIRECT_URI)]
+    if not BROKERS or any(
+        url.scheme != "https" or not url.hostname or url.username is not None or url.query or url.fragment
+        for url in redirects
+    ) or redirects[1].path != "/auth/callback":
+        raise RuntimeError("Configure both HTTPS OIDC URLs and enable Kafka in redirect login mode")
+    COOKIE = "__Host-bbagent_bank"
+SESSION_TTL_SECONDS = int(os.getenv("BBAGENT_SESSION_TTL", "28800"))
+BANK_TIMEOUT = float(os.getenv("BBAGENT_BANK_TIMEOUT", "3.0"))
+PROFILE_TIMEOUT = float(os.getenv("BBAGENT_PROFILE_TIMEOUT", "3.0"))
+AUTH_TIMEOUT = float(os.getenv("BBAGENT_AUTH_TIMEOUT", "5.0"))
+VOICE_TIMEOUT = float(os.getenv("BBAGENT_VOICE_TIMEOUT", "30.0"))
+MAX_VOICE_BYTES = 10 * 1024 * 1024
+ALLOWED_VOICE_MIME_TYPES = frozenset({
+    "audio/webm", "audio/ogg", "audio/wav", "audio/x-wav", "audio/mpeg",
+    "audio/mp3", "audio/mp4", "audio/m4a", "audio/flac", "video/webm",
+})
 
-DB = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=10.0)
-DB.row_factory = sqlite3.Row
-if DB_PATH != ":memory:":
-    DB.execute("PRAGMA journal_mode=WAL")
-DB.execute("PRAGMA busy_timeout=5000")
-DB.executescript("""
-CREATE TABLE IF NOT EXISTS sessions (
-  id TEXT PRIMARY KEY, actor TEXT, client TEXT, can_sign INTEGER, csrf TEXT,
-  balance TEXT DEFAULT '3000.00', owner_id TEXT, access_token TEXT
-);
-CREATE TABLE IF NOT EXISTS runs (
-  id TEXT PRIMARY KEY, owner TEXT, request_key TEXT, version INTEGER, trace TEXT, data TEXT,
-  UNIQUE(owner, request_key)
-);
-CREATE TABLE IF NOT EXISTS challenges (
-  payment TEXT PRIMARY KEY, actor TEXT, version INTEGER, token TEXT, expires REAL
-);
-CREATE TABLE IF NOT EXISTS decisions (
-  payment TEXT, version INTEGER, outcome TEXT, PRIMARY KEY(payment, version)
-);
-CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, body TEXT);
-""")
-_SESSION_COLS = {row["name"] for row in DB.execute("PRAGMA table_info(sessions)").fetchall()}
-if "owner_id" not in _SESSION_COLS:
-    DB.execute("ALTER TABLE sessions ADD COLUMN owner_id TEXT")
-if "access_token" not in _SESSION_COLS:
-    DB.execute("ALTER TABLE sessions ADD COLUMN access_token TEXT")
-DB.commit()
+CHAT_RATE_LIMIT = os.getenv("BBAGENT_CHAT_RATE_LIMIT", "30/minute")
+VOICE_RATE_LIMIT = os.getenv("BBAGENT_VOICE_RATE_LIMIT", "10/minute")
+OTP_RATE_LIMIT = os.getenv("BBAGENT_OTP_RATE_LIMIT", "10/minute")
+CONFIRM_RATE_LIMIT = os.getenv("BBAGENT_CONFIRM_RATE_LIMIT", "10/minute")
+limiter = Limiter(
+    key_func=get_remote_address,
+    enabled=os.getenv("BBAGENT_RATE_LIMIT_ENABLED", "true").strip().lower() in ("1", "true", "yes"),
+)
+
+
+def create_store() -> PostgresWebStore | MemoryWebStore:
+    raw_dsn = (os.getenv("BBAGENT_DB_URL") or "").strip()
+    if raw_dsn.lower() == "memory://":
+        if BROKERS:
+            raise RuntimeError("Kafka mode requires PostgreSQL for Web storage")
+        return MemoryWebStore()
+    if not raw_dsn:
+        if BROKERS:
+            raise RuntimeError("Configure BBAGENT_DB_URL for Kafka mode")
+        else:
+            return MemoryWebStore()
+    return PostgresWebStore(raw_dsn)
+
+
+STORE = create_store()
 
 STATE_TO_STATUS = {
     "RUNNING": "working",
@@ -77,7 +130,11 @@ FINAL_BANK_STATUSES = frozenset({
     "CREDITED", "RETURNED", "REJECTED", "CANCELLED", "EXECUTED",
     "Исполнен", "Зачислен", "Возвращён", "Отклонён", "Отменён",
 })
-REJECTED_BANK_STATUSES = frozenset({"REJECTED", "Отклонён"})
+REJECTED_BANK_STATUSES = frozenset({"REJECTED", "Отклонён", "Отклонен"})
+UNSIGNED_BANK_STATUS_IDS = frozenset({17000, 17010, 17015})
+UNSIGNED_BANK_STATUS_NAMES = frozenset({
+    "DRAFT", "Черновик", "Готов к подписанию", "AWAITING_CONFIRMATION", "Требуется вторая подпись",
+})
 SIGNER_ROLES = frozenset({"CLIENT_ACCOUNTANT", "CLIENT_ADMIN"})
 DEFAULT_ANSWERS = {
     "working": "Обрабатываем запрос…",
@@ -91,7 +148,7 @@ DEFAULT_ANSWERS = {
 
 
 def now():
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _valid_uuid(value: str | None) -> str:
@@ -127,11 +184,12 @@ def _jwt_claims(token: str) -> dict:
 
 
 def _cookie_secure(request: Request) -> bool:
+    if OIDC_AUTH_URL:
+        return True
     explicit = os.getenv("BBAGENT_COOKIE_SECURE", "").strip().lower()
     if explicit:
         return explicit in ("1", "true", "yes")
-    forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
-    return request.url.scheme == "https" or forwarded_proto == "https"
+    return request.url.scheme == "https"
 
 
 def _extract_bank_error(response: httpx.Response, fallback: str) -> str:
@@ -149,9 +207,13 @@ def _extract_bank_error(response: httpx.Response, fallback: str) -> str:
 
 
 def session(request: Request):
-    row = DB.execute("SELECT * FROM sessions WHERE id=?", (request.cookies.get(COOKIE),)).fetchone()
+    row = STORE.get_session(request.cookies.get(COOKIE))
     if not row:
         raise HTTPException(401, "Откройте банковскую сессию.")
+    expires_at = row.get("expires_at")
+    if expires_at is not None and float(expires_at) < time.time():
+        STORE.delete_session(row["id"])
+        raise HTTPException(401, "Сессия истекла. Войдите снова.")
     return row
 
 
@@ -163,39 +225,36 @@ def verify(request: Request):
 
 
 def envelope(kind, row, payload):
-    return dict(event_id=str(uuid4()), type=kind, schema_version=1, run_id=row["id"],
-                trace_id=row["trace"], causation_id=payload.get("decision_id") or row["request_key"],
-                timestamp=now(), payload=payload)
+    return {"event_id": str(uuid4()), "type": kind, "schema_version": 1, "run_id": row["id"],
+                "trace_id": row["trace"], "causation_id": payload.get("decision_id") or row["request_key"],
+                "timestamp": now(), "payload": payload}
 
 
 def emit(kind, row, payload):
     event = envelope(kind, row, payload)
-    DB.execute("INSERT INTO outbox VALUES (?,?)", (event["event_id"], json.dumps(event)))
+    STORE.insert_outbox(event["event_id"], json.dumps(event))
 
 
 def owned(owner, run_id):
-    row = DB.execute("SELECT * FROM runs WHERE id=? AND owner=?", (run_id, owner)).fetchone()
+    row = STORE.get_owned_run(owner, run_id)
     if row is None:
         raise HTTPException(404, "Запрос не найден в этой сессии.")
     return row
 
 
 def snapshot(row):
-    return json.loads(row["data"]) | dict(run_id=row["id"], version=row["version"], trace_id=row["trace"])
+    return json.loads(row["data"]) | {"run_id": row["id"], "version": row["version"], "trace_id": row["trace"]}
 
 
 def replace(row, data):
-    DB.execute("UPDATE runs SET version=version+1, data=? WHERE id=?", (json.dumps(data), row["id"]))
+    STORE.update_run(row["id"], data)
 
 
 def find_payment(owner, payment_id):
-    rows = DB.execute("SELECT * FROM runs WHERE owner=? ORDER BY rowid DESC", (owner,))
-    for row in rows:
-        data = json.loads(row["data"])
-        payment = data.get("payment")
-        if payment and payment["id"] == payment_id:
-            return row, data, payment
-    raise HTTPException(404, "Платёж не найден в этой сессии.")
+    found = STORE.find_payment(owner, payment_id)
+    if not found:
+        raise HTTPException(404, "Платёж не найден в этой сессии.")
+    return found
 
 
 def normalize_run_updated(current: dict, data: dict) -> dict:
@@ -234,6 +293,8 @@ def normalize_run_updated(current: dict, data: dict) -> dict:
         }
         if doc_id_raw is not None:
             payment["document_id"] = str(doc_id_raw)
+        if card.get("min_balance") is not None:
+            payment["min_balance"] = str(card["min_balance"])
     elif isinstance(data.get("payment"), dict):
         payment = data["payment"]
 
@@ -243,7 +304,9 @@ def normalize_run_updated(current: dict, data: dict) -> dict:
         or bank_info.get("status")
         or current.get("bank_status")
     )
+    document_date = data.get("document_date") or bank_info.get("document_date") or current.get("document_date")
     signed_at = data.get("signed_at") or bank_info.get("signed_at") or current.get("signed_at")
+    bank_accepted_at = data.get("bank_accepted_at") or bank_info.get("bank_accepted_at") or current.get("bank_accepted_at")
     confirmed_at = data.get("confirmed_at") or current.get("confirmed_at")
 
     balance = (
@@ -289,12 +352,19 @@ def normalize_run_updated(current: dict, data: dict) -> dict:
         updated["payment"] = payment
     if bank_status is not None:
         updated["bank_status"] = str(bank_status)
+    if document_date is not None:
+        updated["document_date"] = document_date
     if signed_at is not None:
         updated["signed_at"] = signed_at
+    if bank_accepted_at is not None:
+        updated["bank_accepted_at"] = bank_accepted_at
     if confirmed_at is not None:
         updated["confirmed_at"] = confirmed_at
     if balance is not None:
         updated["balance"] = str(balance)
+    next_step = data.get("next_step") or bank_info.get("next_step") or current.get("next_step")
+    if next_step is not None:
+        updated["next_step"] = next_step
 
     merged_bank_result = bank_info or current.get("bank_result")
     if merged_bank_result:
@@ -305,8 +375,9 @@ def normalize_run_updated(current: dict, data: dict) -> dict:
         if value is not None:
             updated[field] = value
 
-    if "choices" in data:
-        updated["choices"] = data["choices"]
+    raw_choices = data.get("choices") if "choices" in data else data.get("clarify_options") if "clarify_options" in data else data.get("options")
+    if raw_choices is not None:
+        updated["choices"] = raw_choices
     elif status == "clarify" and current.get("choices"):
         updated["choices"] = current["choices"]
 
@@ -320,42 +391,40 @@ async def bridge():
     group_id = os.getenv("BBAGENT_KAFKA_GROUP", "bbagent-web")
     while True:
         try:
-            async with AIOKafkaProducer(bootstrap_servers=bootstrap, acks="all") as producer:
-                async with AIOKafkaConsumer(
+            async with (
+                AIOKafkaProducer(bootstrap_servers=bootstrap, acks="all") as producer,
+                AIOKafkaConsumer(
                     "ui.events", bootstrap_servers=bootstrap, group_id=group_id,
                     auto_offset_reset="earliest", enable_auto_commit=False,
-                ) as consumer:
-                    while True:
-                        for item in DB.execute("SELECT * FROM outbox ORDER BY rowid LIMIT 20").fetchall():
-                            event = json.loads(item["body"])
-                            await producer.send_and_wait("ui.commands", item["body"].encode(), key=event["run_id"].encode())
-                            with DB:
-                                DB.execute("DELETE FROM outbox WHERE id=?", (item["id"],))
-                        batches = await consumer.getmany(timeout_ms=300, max_records=50)
-                        for batch in batches.values():
-                            for message in batch:
-                                try:
-                                    event = json.loads(message.value)
-                                    if not isinstance(event, dict) or event.get("type") != "RunUpdated" or event.get("schema_version") != 1:
-                                        continue
-                                    data = event["payload"]
-                                    if not isinstance(data, dict):
-                                        continue
-                                    version = int(data["version"])
-                                    row = DB.execute(
-                                        "SELECT * FROM runs WHERE id=? AND trace=?", (event["run_id"], event["trace_id"])
-                                    ).fetchone()
-                                    if row is None:
-                                        continue
-                                    current = json.loads(row["data"])
-                                    if version <= current.get("upstream_version", -1):
-                                        continue
-                                    with DB:
-                                        replace(row, normalize_run_updated(current, data))
-                                except (KeyError, ValueError, TypeError, json.JSONDecodeError):
+                ) as consumer,
+            ):
+                while True:
+                    for item in STORE.list_outbox(20):
+                        event = json.loads(item["body"])
+                        await producer.send_and_wait("ui.commands", item["body"].encode(), key=event["run_id"].encode())
+                        STORE.delete_outbox(item["id"])
+                    batches = await consumer.getmany(timeout_ms=300, max_records=50)
+                    for batch in batches.values():
+                        for message in batch:
+                            try:
+                                event = json.loads(message.value)
+                                if not isinstance(event, dict) or event.get("type") != "RunUpdated" or event.get("schema_version") != 1:
                                     continue
-                        if batches:
-                            await consumer.commit()
+                                data = event["payload"]
+                                if not isinstance(data, dict):
+                                    continue
+                                version = int(data["version"])
+                                row = STORE.get_run_by_trace(event["run_id"], event["trace_id"])
+                                if row is None:
+                                    continue
+                                current = json.loads(row["data"])
+                                if version <= current.get("upstream_version", -1):
+                                    continue
+                                replace(row, normalize_run_updated(current, data))
+                            except (KeyError, ValueError, TypeError, json.JSONDecodeError):
+                                continue
+                    if batches:
+                        await consumer.commit()
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -365,11 +434,15 @@ async def bridge():
 
 @asynccontextmanager
 async def lifespan(app):
+    STORE.open()
     task = asyncio.create_task(bridge()) if BROKERS else None
-    yield
-    if task:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+    try:
+        yield
+    finally:
+        if task:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        STORE.close()
 
 
 docs_enabled = (not BROKERS) or os.getenv("BBAGENT_ENABLE_DOCS", "").strip().lower() in ("1", "true", "yes")
@@ -380,6 +453,31 @@ app = FastAPI(
     redoc_url="/redoc" if docs_enabled else None,
     openapi_url="/openapi.json" if docs_enabled else None,
 )
+app.state.limiter = limiter
+
+
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    )
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    if request.url.path.startswith("/auth/") or request.url.path == "/session":
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.exception_handler(RateLimitExceeded)
+async def rate_limit_handler(request: Request, exc: RateLimitExceeded):
+    return JSONResponse(
+        status_code=429,
+        content={"detail": "Слишком много запросов. Повторите попытку чуть позже.", "code": "RATE_LIMITED"},
+    )
 
 
 @app.exception_handler(StarletteHTTPException)
@@ -396,9 +494,9 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
     )
 
 
-@app.exception_handler(sqlite3.Error)
-async def sqlite_error_handler(request: Request, exc: sqlite3.Error):
-    logger.exception("Database error on %s %s", request.method, request.url.path)
+@app.exception_handler(psycopg.Error)
+async def db_error_handler(request: Request, exc: psycopg.Error):
+    logger.error("Database operation failed method=%s error_type=%s", request.method, type(exc).__name__)
     return JSONResponse(
         status_code=503,
         content={"detail": "Временная ошибка хранилища. Повторите попытку.", "code": "STORAGE_ERROR"},
@@ -407,7 +505,7 @@ async def sqlite_error_handler(request: Request, exc: sqlite3.Error):
 
 @app.exception_handler(Exception)
 async def unhandled_error_handler(request: Request, exc: Exception):
-    logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+    logger.error("Request failed method=%s error_type=%s", request.method, type(exc).__name__)
     return JSONResponse(
         status_code=500,
         content={"detail": "Внутренняя ошибка сервиса. Попробуйте ещё раз.", "code": "INTERNAL_ERROR"},
@@ -421,13 +519,13 @@ async def health():
 
 @app.get("/health/ready")
 async def health_ready():
-    DB.execute("SELECT 1").fetchone()
+    STORE.ping()
     return {"service": "web", "status": "ready", "mode": "kafka" if BROKERS else "demo"}
 
 
 async def _resolve_profile_bearer(token: str) -> tuple[str, str, str, bool]:
     try:
-        async with httpx.AsyncClient(timeout=5) as client:
+        async with httpx.AsyncClient(timeout=PROFILE_TIMEOUT) as client:
             res = await client.get(
                 f"{PROFILE_URL}/api/v1/users/me",
                 headers={"Authorization": f"Bearer {token}"},
@@ -462,25 +560,32 @@ class LoginBody(BaseModel):
 
 
 @app.post("/auth/login")
+@limiter.limit("10/minute")
 async def login(body: LoginBody, request: Request, response: Response):
+    if OIDC_AUTH_URL:
+        raise HTTPException(405, "Войдите через страницу банка.")
     if not BROKERS:
         return await open_session(request, response)
+    access_token = await _exchange_keycloak_token({
+        "grant_type": "password",
+        "username": body.username.strip(),
+        "password": body.password,
+        "scope": "openid profile email",
+    })
+    return await _establish_session(request, response, access_token)
+
+
+async def _exchange_keycloak_token(form: dict[str, str]) -> str:
     token_url = os.getenv("BBAGENT_KEYCLOAK_TOKEN_URL", "").strip()
     client_id = os.getenv("BBAGENT_KEYCLOAK_CLIENT_ID", "").strip()
     client_secret = os.getenv("BBAGENT_KEYCLOAK_CLIENT_SECRET", "").strip()
     if not token_url or not client_id or not PROFILE_URL:
         raise HTTPException(503, "Аутентификация через Keycloak не настроена.")
-    form = {
-        "grant_type": "password",
-        "client_id": client_id,
-        "username": body.username.strip(),
-        "password": body.password,
-        "scope": "openid profile email",
-    }
+    form["client_id"] = client_id
     if client_secret:
         form["client_secret"] = client_secret
     try:
-        async with httpx.AsyncClient(timeout=8) as client:
+        async with httpx.AsyncClient(timeout=AUTH_TIMEOUT, trust_env=False) as client:
             token_res = await client.post(token_url, data=form)
     except httpx.HTTPError:
         raise HTTPException(503, "Сервис аутентификации временно недоступен.")
@@ -489,20 +594,68 @@ async def login(body: LoginBody, request: Request, response: Response):
     if token_res.status_code >= 500:
         raise HTTPException(503, "Сервис аутентификации временно недоступен.")
     try:
-        access_token = str(token_res.json().get("access_token") or "").strip()
+        token_payload = token_res.json()
     except ValueError:
         raise HTTPException(502, "Некорректный ответ сервиса аутентификации.")
-    if not access_token:
+    access_token = token_payload.get("access_token") if isinstance(token_payload, dict) else None
+    if not isinstance(access_token, str) or not access_token:
         raise HTTPException(401, "Токен доступа не получен.")
+    return access_token
+
+
+async def _establish_session(request: Request, response: Response, access_token: str):
     owner_id, actor, client_num, can_sign = await _resolve_profile_bearer(access_token)
     sid, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-    with DB:
-        DB.execute(
-            "INSERT INTO sessions(id, actor, client, can_sign, csrf, owner_id, access_token) VALUES (?,?,?,?,?,?,?)",
-            (sid, actor, client_num, int(can_sign), csrf, owner_id, access_token),
-        )
-    response.set_cookie(COOKIE, sid, httponly=True, samesite="strict", secure=_cookie_secure(request))
-    return dict(csrf=csrf, demo=False, can_sign=can_sign, balance=None)
+    expires_at = time.time() + SESSION_TTL_SECONDS
+    STORE.create_session(sid, actor, client_num, int(can_sign), csrf, owner_id, access_token, expires_at)
+    response.set_cookie(COOKIE, sid, httponly=True, samesite="strict", secure=_cookie_secure(request), max_age=SESSION_TTL_SECONDS)
+    return {"csrf": csrf, "demo": False, "can_sign": can_sign, "balance": None}
+
+
+@app.get("/auth/start")
+@limiter.limit("10/minute")
+async def start_oidc(request: Request):
+    if not OIDC_AUTH_URL:
+        raise HTTPException(404)
+    state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(48)
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    params = urlencode({
+        "client_id": os.environ["BBAGENT_KEYCLOAK_CLIENT_ID"],
+        "response_type": "code",
+        "redirect_uri": OIDC_REDIRECT_URI,
+        "scope": "openid profile email",
+        "state": state,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+    })
+    response = RedirectResponse(f"{OIDC_AUTH_URL}?{params}", status_code=303)
+    response.set_cookie(OIDC_COOKIE, f"{state}.{verifier}", max_age=300, httponly=True, secure=True, samesite="lax")
+    return response
+
+
+@app.get("/auth/callback")
+@limiter.limit("20/minute")
+async def finish_oidc(request: Request, code: str = "", state: str = ""):
+    if not OIDC_AUTH_URL:
+        raise HTTPException(404)
+    saved_state, _, verifier = request.cookies.get(OIDC_COOKIE, "").partition(".")
+    if (
+        not code or len(code) > 2048 or len(state) != 43 or not state.isascii()
+        or len(saved_state) != 43 or not saved_state.isascii()
+        or len(verifier) != 64 or not verifier.isascii() or not secrets.compare_digest(state, saved_state)
+    ):
+        raise HTTPException(400, "Срок входа истёк. Начните вход заново.")
+    token = await _exchange_keycloak_token({
+        "grant_type": "authorization_code",
+        "redirect_uri": OIDC_REDIRECT_URI,
+        "code": code,
+        "code_verifier": verifier,
+    })
+    response = RedirectResponse("/", status_code=303)
+    response.delete_cookie(OIDC_COOKIE, secure=True, httponly=True, samesite="lax")
+    await _establish_session(request, response, token)
+    return response
 
 
 @app.get("/session")
@@ -527,20 +680,18 @@ async def open_session(request: Request, response: Response):
                 owner_id, actor, client, can_sign = await _resolve_profile_bearer(bearer)
                 access_token = bearer
             else:
+                if OIDC_AUTH_URL:
+                    return JSONResponse(status_code=401, content={"code": "OIDC_LOGIN_REQUIRED"})
                 raise HTTPException(401, "Откройте банковскую сессию через приложение.")
         else:
             actor, client, can_sign = str(uuid4()), "demo-client", True
             owner_id = actor
         sid, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-        with DB:
-            DB.execute(
-                "INSERT INTO sessions(id, actor, client, can_sign, csrf, owner_id, access_token) VALUES (?,?,?,?,?,?,?)",
-                (sid, actor, client, int(can_sign), csrf, owner_id, access_token),
-            )
-        response.set_cookie(COOKIE, sid, httponly=True, samesite="strict", secure=_cookie_secure(request))
-        row = DB.execute("SELECT * FROM sessions WHERE id=?", (sid,)).fetchone()
-    return dict(csrf=row["csrf"], demo=not BROKERS, can_sign=bool(row["can_sign"]),
-                balance=row["balance"] if not BROKERS else None)
+        expires_at = time.time() + SESSION_TTL_SECONDS
+        row = STORE.create_session(sid, actor, client, int(can_sign), csrf, owner_id, access_token, expires_at)
+        response.set_cookie(COOKIE, sid, httponly=True, samesite="strict", secure=_cookie_secure(request), max_age=SESSION_TTL_SECONDS)
+    return {"csrf": row["csrf"], "demo": not BROKERS, "can_sign": bool(row["can_sign"]),
+                "balance": row["balance"] if not BROKERS else None}
 
 
 class Chat(BaseModel):
@@ -549,46 +700,116 @@ class Chat(BaseModel):
 
 
 @app.post("/chat", status_code=202)
+@limiter.limit(CHAT_RATE_LIMIT)
 async def chat(body: Chat, request: Request, idempotency_key: str = Header(min_length=8, max_length=128)):
     row = verify(request)
-    existing = DB.execute("SELECT id FROM runs WHERE owner=? AND request_key=?", (row["id"], idempotency_key)).fetchone()
+    existing = STORE.get_run_by_key(row["id"], idempotency_key)
     if existing:
         return {"run_id": existing["id"]}
     if not body.message.strip():
         raise HTTPException(422, "Введите запрос.")
     previous = json.loads(owned(row["id"], body.continuation_id)["data"]) if body.continuation_id else None
     run_id, trace = str(uuid4()), str(uuid4())
-    data = dict(status="working", answer="Обрабатываем запрос…")
+    data = {"status": "working", "answer": "Обрабатываем запрос…"}
     version = 0
     if not BROKERS:
         declined = body.message.strip().lower().rstrip(".!") in {"нет", "отмени", "отмена", "отменить платёж"}
         if declined and previous and previous.get("status") == "waiting_confirmation":
             payment = previous["payment"]
             await cancel(payment["id"], Version(version=payment["version"]), request)
-            data = dict(status="cancelled", answer="Черновик отменён. Платёж не отправлен.",
-                        trace=[dict(operation="Отмена черновика", outcome="Запрошена пользователем")])
+            data = {"status": "cancelled", "answer": "Черновик отменён. Платёж не отправлен.",
+                        "trace": [{"operation": "Отмена черновика", "outcome": "Запрошена пользователем"}]}
         else:
             data = run_demo(body.message, Decimal(row["balance"]), previous)
         version = 1
     data["message"] = body.message
     owner_id = row["owner_id"] or row["actor"]
-    with DB:
-        DB.execute("INSERT INTO runs VALUES (?,?,?,?,?,?)", (run_id, row["id"], idempotency_key, version, trace, json.dumps(data)))
-        if BROKERS:
-            emit("ChatSubmitted", owned(row["id"], run_id), dict(
-                command_id=idempotency_key,
-                owner_id=f"client:{row['client']}:{owner_id}",
-                message=body.message,
-                **({"continuation_id": body.continuation_id} if previous is not None else {}),
-            ))
+    inserted = STORE.insert_run(run_id, row["id"], idempotency_key, version, trace, data)
+    if BROKERS:
+        emit("ChatSubmitted", inserted, dict(
+            command_id=idempotency_key,
+            owner_id=f"client:{row['client']}:{owner_id}",
+            message=body.message,
+            **({"continuation_id": body.continuation_id} if previous is not None else {}),
+        ))
     return {"run_id": run_id}
+
+
+@app.post("/api/voice/transcribe")
+@limiter.limit(VOICE_RATE_LIMIT)
+async def voice_transcribe(request: Request):
+    verify(request)
+
+    class UploadTooLarge(MultiPartException):
+        pass
+
+    async def bounded_body():
+        length = 0
+        async for chunk in request.stream():
+            length += len(chunk)
+            if length > MAX_VOICE_BYTES + 16 * 1024:
+                raise UploadTooLarge("Audio upload exceeds limit")
+            yield chunk
+
+    if not request.headers.get("content-type", "").lower().startswith("multipart/form-data;"):
+        raise HTTPException(422, "Для распознавания нужен аудиофайл.")
+    try:
+        form = await MultiPartParser(request.headers, bounded_body(), max_files=1, max_fields=0).parse()
+    except UploadTooLarge:
+        raise HTTPException(413, "Аудиофайл слишком большой (максимум 10 МБ).") from None
+    except MultiPartException:
+        raise HTTPException(422, "Некорректная загрузка аудиофайла.") from None
+    try:
+        file = form.get("file")
+        if not isinstance(file, UploadFile):
+            raise HTTPException(422, "Для распознавания нужен аудиофайл.")
+        content_type = (file.content_type or "").split(";")[0].strip().lower()
+        if content_type not in ALLOWED_VOICE_MIME_TYPES:
+            raise HTTPException(422, "Неподдерживаемый формат аудио.")
+        content = await file.read(MAX_VOICE_BYTES + 1)
+    finally:
+        await form.close()
+    if not content:
+        raise HTTPException(422, "Пустой аудиофайл.")
+    if len(content) > MAX_VOICE_BYTES:
+        raise HTTPException(413, "Аудиофайл слишком большой (максимум 10 МБ).")
+    req_id = _valid_uuid(request.headers.get("x-request-id"))
+    try:
+        async with httpx.AsyncClient(timeout=VOICE_TIMEOUT, trust_env=False) as client:
+            res = await client.post(
+                VOICE_URL,
+                files={"file": ("voice", content, content_type)},
+                headers={"X-Request-ID": req_id},
+            )
+    except httpx.HTTPError:
+        logger.warning("Voice upstream unavailable bytes=%d mime=%s", len(content), content_type)
+        raise HTTPException(503, "Сервис распознавания речи временно недоступен.")
+    logger.info("Voice transcribe bytes=%d mime=%s status=%d", len(content), content_type, res.status_code)
+    if res.status_code >= 500:
+        raise HTTPException(503, "Сервис распознавания речи временно недоступен.")
+    if res.status_code >= 400:
+        raise HTTPException(422, "Не удалось распознать речь. Попробуйте записать ещё раз.")
+    try:
+        payload = res.json()
+    except ValueError:
+        raise HTTPException(502, "Некорректный ответ сервиса распознавания речи.")
+    if (
+        not isinstance(payload, dict) or not isinstance(payload.get("text"), str)
+        or len(payload["text"]) > 4000 or not isinstance(payload.get("language"), str)
+        or type(payload.get("duration_ms")) is not int or not 0 <= payload["duration_ms"] <= 60_000
+    ):
+        raise HTTPException(502, "Некорректный ответ сервиса распознавания речи.")
+    return {
+        "text": payload["text"],
+        "language": payload["language"],
+        "duration_ms": payload["duration_ms"],
+    }
 
 
 @app.get("/runs")
 async def history(request: Request):
     row = session(request)
-    runs = DB.execute("SELECT * FROM runs WHERE owner=? ORDER BY rowid DESC LIMIT 50", (row["id"],)).fetchall()
-    return [snapshot(item) for item in reversed(runs)]
+    return [snapshot(item) for item in STORE.list_runs(row["id"], 50)]
 
 
 @app.get("/runs/{run_id}")
@@ -649,7 +870,7 @@ def eligible(data, payment, version):
 
 
 def bank_headers(actor=None):
-    token = (actor["access_token"] if actor and "access_token" in actor.keys() and actor["access_token"] else None) or os.getenv("BBAGENT_BANK_TOKEN", "")
+    token = (actor["access_token"] if actor and "access_token" in actor and actor["access_token"] else None) or os.getenv("BBAGENT_BANK_TOKEN", "")
     headers = {}
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -673,11 +894,132 @@ def _resolve_otp_target(client_id: str, document_id: str) -> tuple[str, bool]:
     raise HTTPException(503, "Доставка SMS пока недоступна.")
 
 
+def _doc_attr(doc: dict, enum_name: str) -> str | None:
+    attrs = doc.get("attributes")
+    if not isinstance(attrs, list):
+        return None
+    for item in attrs:
+        if isinstance(item, dict) and item.get("enumName") == enum_name and item.get("value") is not None:
+            text = str(item["value"]).strip()
+            if text:
+                return text
+    return None
+
+
+def _is_unsigned_bank_doc(doc: dict) -> bool:
+    status = doc.get("status")
+    if isinstance(status, dict):
+        if status.get("id") in UNSIGNED_BANK_STATUS_IDS:
+            return True
+        name = status.get("name")
+        return isinstance(name, str) and name.strip() in UNSIGNED_BANK_STATUS_NAMES
+    if isinstance(status, str):
+        return status.strip() in UNSIGNED_BANK_STATUS_NAMES
+    return False
+
+
+def _extract_sign_outcome(result: dict, decision: str) -> dict:
+    status = result["status"]
+    bank_status = status["name"] if isinstance(status, dict) else status
+    if not isinstance(bank_status, str) or not bank_status.strip():
+        raise ValueError("Invalid bank status")
+    outcome: dict = {
+        "bank_status": bank_status.strip(),
+        "confirmed_at": now(),
+        "decision_id": decision,
+    }
+    signed_at = result.get("signed_at") or result.get("signedAt")
+    if signed_at:
+        outcome["signed_at"] = signed_at
+    bank_accepted_at = (
+        result.get("bank_accepted_at")
+        or result.get("accepted_at")
+        or _doc_attr(result, "COMMON_COLUMNS_DATE_RECEIVED")
+    )
+    if bank_accepted_at:
+        outcome["bank_accepted_at"] = bank_accepted_at
+    document_date = result.get("document_date") or _doc_attr(result, "DOCUMENT_DATE")
+    if document_date:
+        outcome["document_date"] = document_date
+    if result.get("account_balance_after") is not None:
+        outcome["balance"] = str(result["account_balance_after"])
+    return outcome
+
+
+async def _fetch_bank_document(actor, payment: dict, payment_id: str, request_id: str) -> dict | None:
+    if not BANK_URL:
+        return None
+    client_id = quote(actor["client"], safe="")
+    bank_doc_id = str(payment.get("document_id") or payment_id)
+    document_id = quote(bank_doc_id, safe="")
+    try:
+        async with httpx.AsyncClient(timeout=BANK_TIMEOUT) as client:
+            response = await client.get(
+                f"{BANK_URL}/api/v1/clients/{client_id}/documents/{document_id}",
+                headers=bank_headers(actor) | {"X-Request-ID": request_id},
+            )
+            if response.status_code == 200:
+                payload = response.json()
+                return payload if isinstance(payload, dict) else None
+    except (httpx.HTTPError, ValueError):
+        return None
+    return None
+
+
+def _commit_sign_outcome(actor, row, payment_id: str, version: int, decision: str, outcome: dict, balance: Decimal | None = None):
+    if balance is not None:
+        STORE.update_session_balance(actor["id"], outcome["balance"])
+    STORE.upsert_decision(payment_id, version, outcome)
+    latest = owned(actor["id"], row["id"])
+    current = json.loads(latest["data"])
+    trace = current.get("trace", []) + [
+        {
+            "operation": "POST /sign",
+            "outcome": outcome["bank_status"],
+            "at": outcome.get("signed_at") or outcome.get("confirmed_at"),
+            "decision_id": decision,
+        }
+    ]
+    if BROKERS:
+        if outcome["bank_status"] in REJECTED_BANK_STATUSES:
+            next_status = "failed"
+        elif outcome["bank_status"] in FINAL_BANK_STATUSES:
+            next_status = "complete"
+        else:
+            next_status = "submitting"
+    else:
+        next_status = "complete"
+    replace(latest, current | outcome | {"status": next_status, "answer": outcome["bank_status"], "trace": trace})
+    if BROKERS:
+        emit("PaymentApproved", row, {
+            "command_id": decision,
+            "payment_id": payment_id,
+            "draft_version": version,
+            "decision_id": decision,
+        })
+
+
 @app.post("/payments/{payment_id}/challenge")
-async def challenge(payment_id: str, body: Version, request: Request):
+@limiter.limit(OTP_RATE_LIMIT)
+async def challenge(
+    payment_id: str,
+    body: Version,
+    request: Request,
+    idempotency_key: str | None = Header(default=None),
+    x_request_id: str | None = Header(default=None),
+):
     actor = verify(request)
     sign_permission(actor)
     row, data, payment = find_payment(actor["id"], payment_id)
+    req_id = _valid_uuid(x_request_id or row["trace"])
+    if BROKERS and BANK_URL and data.get("status") == "submitting":
+        saved = STORE.get_decision(payment_id, body.version)
+        if saved and json.loads(saved["outcome"]).get("bank_status") == "Уточняем статус":
+            doc = await _fetch_bank_document(actor, payment, payment_id, req_id)
+            if doc is not None and _is_unsigned_bank_doc(doc):
+                STORE.delete_decision(payment_id, body.version)
+                data = data | {"status": "waiting_confirmation", "answer": DEFAULT_ANSWERS["waiting_confirmation"]}
+                replace(row, data)
     eligible(data, payment, body.version)
     token, expires = secrets.token_urlsafe(32), time.time() + 180
     if BROKERS:
@@ -692,11 +1034,14 @@ async def challenge(payment_id: str, body: Version, request: Request):
             "clientId": actor["client"],
         }
         try:
-            async with httpx.AsyncClient(timeout=8) as client:
+            async with httpx.AsyncClient(timeout=BANK_TIMEOUT) as client:
                 response = await client.post(
                     delivery_url,
                     json=payload,
-                    headers=bank_headers(actor) | {"X-Request-ID": _valid_uuid(row["trace"])},
+                    headers=bank_headers(actor) | {
+                        "X-Request-ID": req_id,
+                        "X-Idempotency-Key": idempotency_key or str(uuid4()),
+                    },
                 )
                 if response.status_code in (401, 403):
                     raise HTTPException(403, _extract_bank_error(response, "Банк не подтвердил право подписи."))
@@ -707,22 +1052,46 @@ async def challenge(payment_id: str, body: Version, request: Request):
                 response.raise_for_status()
         except httpx.HTTPError:
             raise HTTPException(502, "Не удалось запросить SMS. Повторите попытку.")
-    with DB:
-        DB.execute("INSERT OR REPLACE INTO challenges VALUES (?,?,?,?,?)",
-                   (payment_id, actor["id"], body.version, token, expires))
-    return dict(token=token, expires_in=180, demo_code="420156" if not BROKERS else None)
+    STORE.upsert_challenge(payment_id, actor["id"], body.version, token, expires)
+    return {"token": token, "expires_in": 180, "demo_code": "420156" if not BROKERS else None}
 
 
 @app.post("/payments/{payment_id}/confirm")
-async def confirm(payment_id: str, body: Confirmation, request: Request):
+@limiter.limit(CONFIRM_RATE_LIMIT)
+async def confirm(
+    payment_id: str,
+    body: Confirmation,
+    request: Request,
+    idempotency_key: str | None = Header(default=None),
+    x_request_id: str | None = Header(default=None),
+):
     actor = verify(request)
     sign_permission(actor)
     row, data, payment = find_payment(actor["id"], payment_id)
-    saved = DB.execute("SELECT outcome FROM decisions WHERE payment=? AND version=?", (payment_id, body.version)).fetchone()
+    req_id = _valid_uuid(x_request_id or row["trace"])
+    saved = STORE.get_decision(payment_id, body.version)
     if saved:
-        return json.loads(saved["outcome"])
+        saved_outcome = json.loads(saved["outcome"])
+        if saved_outcome.get("bank_status") != "Уточняем статус":
+            return saved_outcome
+        if BROKERS and BANK_URL:
+            doc = await _fetch_bank_document(actor, payment, payment_id, req_id)
+            if doc is not None:
+                if _is_unsigned_bank_doc(doc):
+                    STORE.delete_decision(payment_id, body.version)
+                    data = data | {"status": "waiting_confirmation", "answer": DEFAULT_ANSWERS["waiting_confirmation"]}
+                    replace(row, data)
+                else:
+                    outcome = _extract_sign_outcome(doc, saved_outcome.get("decision_id") or str(uuid4()))
+                    STORE.delete_challenges(payment_id)
+                    _commit_sign_outcome(actor, row, payment_id, body.version, outcome["decision_id"], outcome)
+                    return outcome
+            else:
+                return saved_outcome
+        else:
+            return saved_outcome
     eligible(data, payment, body.version)
-    auth = DB.execute("SELECT * FROM challenges WHERE payment=? AND actor=?", (payment_id, actor["id"])).fetchone()
+    auth = STORE.get_challenge(payment_id, actor["id"])
     if not auth or auth["version"] != body.version or auth["expires"] < time.time() or not secrets.compare_digest(auth["token"], body.token):
         raise HTTPException(409, "Подтверждение истекло. Запросите новый SMS-код.")
 
@@ -732,89 +1101,64 @@ async def confirm(payment_id: str, body: Confirmation, request: Request):
         signer_id = _parse_int_id(actor["actor"], "В профиле отсутствует идентификатор подписанта.")
         _parse_int_id(actor["client"], "В профиле отсутствует идентификатор клиента.")
 
-    decision = str(uuid4())
-    pending = dict(bank_status="Уточняем статус", decision_id=decision)
+    decision = idempotency_key.strip() if idempotency_key and idempotency_key.strip() else str(uuid4())
+    pending = {"bank_status": "Уточняем статус", "decision_id": decision}
     if not BROKERS and body.code != "420156":
-        with DB:
-            DB.execute("DELETE FROM challenges WHERE payment=?", (payment_id,))
+        STORE.delete_challenges(payment_id)
         raise HTTPException(422, "Код неверный. Запросите новый SMS-код.")
-    with DB:
-        DB.execute("DELETE FROM challenges WHERE payment=?", (payment_id,))
-        DB.execute("INSERT INTO decisions VALUES (?,?,?)", (payment_id, body.version, json.dumps(pending)))
-        if BROKERS:
-            replace(row, data | dict(status="submitting", answer="Ожидаем ответ банка…"))
+    STORE.upsert_decision(payment_id, body.version, pending)
+    if BROKERS:
+        replace(row, data | {"status": "submitting", "answer": "Ожидаем ответ банка…"})
     balance = None
     if BROKERS:
         client_id = quote(actor["client"], safe="")
         bank_doc_id = str(payment.get("document_id") or payment_id)
         document_id = quote(bank_doc_id, safe="")
         try:
-            async with httpx.AsyncClient(timeout=10) as client:
+            async with httpx.AsyncClient(timeout=BANK_TIMEOUT) as client:
                 response = await client.post(
                     f"{BANK_URL}/api/v1/clients/{client_id}/documents/{document_id}/sign",
-                    json=dict(signerId=signer_id, signType="OTP_SMS", signature=body.code),
-                    headers=bank_headers(actor) | {"X-Request-ID": _valid_uuid(row["trace"]), "X-Idempotency-Key": decision},
+                    json={"signerId": signer_id, "signType": "OTP_SMS", "signature": body.code},
+                    headers=bank_headers(actor) | {"X-Request-ID": req_id, "X-Idempotency-Key": decision},
                 )
                 if response.status_code in (400, 401, 403, 404, 409, 422):
-                    with DB:
-                        DB.execute("DELETE FROM decisions WHERE payment=? AND version=?", (payment_id, body.version))
-                        replace(row, data)
+                    STORE.delete_challenges(payment_id)
+                    STORE.delete_decision(payment_id, body.version)
+                    replace(row, data)
                     msg = _extract_bank_error(response, "Банк отклонил подпись. Проверьте полномочия и запросите новый код.")
                     status_code = 403 if response.status_code in (401, 403) else 409 if response.status_code == 409 else 422
                     raise HTTPException(status_code, msg)
                 response.raise_for_status()
-                result = response.json()
-                status = result["status"]
-                bank_status = status["name"] if isinstance(status, dict) else status
-                if not isinstance(bank_status, str) or not bank_status.strip():
-                    raise ValueError("Invalid bank status")
-                outcome = dict(
-                    bank_status=bank_status,
-                    signed_at=result.get("signed_at") or result.get("signedAt") or now(),
-                    confirmed_at=now(),
-                    decision_id=decision,
-                )
-                if result.get("account_balance_after") is not None:
-                    outcome["balance"] = str(result["account_balance_after"])
-        except (httpx.HTTPError, ValueError, KeyError):
-            with DB:
-                emit("PaymentStatusRequested", row, dict(command_id=decision, payment_id=payment_id, draft_version=body.version))
+                outcome = _extract_sign_outcome(response.json(), decision)
+                STORE.delete_challenges(payment_id)
+        except HTTPException:
+            raise
+        except (httpx.HTTPError, ValueError, KeyError) as exc:
+            doc = await _fetch_bank_document(actor, payment, payment_id, req_id)
+            if doc is not None:
+                if _is_unsigned_bank_doc(doc):
+                    STORE.delete_decision(payment_id, body.version)
+                    replace(row, data)
+                    raise HTTPException(
+                        504 if isinstance(exc, httpx.TimeoutException) else 502,
+                        "Банк не ответил вовремя, документ не подписан. Повторите подтверждение.",
+                    )
+                outcome = _extract_sign_outcome(doc, decision)
+                STORE.delete_challenges(payment_id)
+                _commit_sign_outcome(actor, row, payment_id, body.version, decision, outcome)
+                return outcome
+            emit("PaymentStatusRequested", row, {"command_id": decision, "payment_id": payment_id, "draft_version": body.version})
             return pending
     else:
         balance = Decimal(actor["balance"]) - Decimal(payment["total"])
         if balance < Decimal(payment.get("reserve", "0")):
-            with DB:
-                DB.execute("DELETE FROM decisions WHERE payment=? AND version=?", (payment_id, body.version))
-                replace(row, data | dict(status="failed", answer="С момента подготовки остаток изменился. Подготовьте новый черновик."))
+            STORE.delete_challenges(payment_id)
+            STORE.delete_decision(payment_id, body.version)
+            replace(row, data | {"status": "failed", "answer": "С момента подготовки остаток изменился. Подготовьте новый черновик."})
             raise HTTPException(409, "Недостаточно средств для этого платежа.")
-        outcome = dict(bank_status="Принят банком", signed_at=now(), decision_id=decision, balance=f"{balance:.2f}")
-    with DB:
-        if balance is not None:
-            DB.execute("UPDATE sessions SET balance=? WHERE id=?", (outcome["balance"], actor["id"]))
-        DB.execute("UPDATE decisions SET outcome=? WHERE payment=? AND version=?",
-                   (json.dumps(outcome), payment_id, body.version))
-        latest = owned(actor["id"], row["id"])
-        current = json.loads(latest["data"])
-        trace = current.get("trace", []) + [
-            dict(operation="POST /sign", outcome=outcome["bank_status"], at=outcome.get("signed_at"), decision_id=decision)
-        ]
-        if BROKERS:
-            if outcome["bank_status"] in REJECTED_BANK_STATUSES:
-                next_status = "failed"
-            elif outcome["bank_status"] in FINAL_BANK_STATUSES:
-                next_status = "complete"
-            else:
-                next_status = "submitting"
-        else:
-            next_status = "complete"
-        replace(latest, current | outcome | dict(status=next_status, answer=outcome["bank_status"], trace=trace))
-        if BROKERS:
-            emit("PaymentApproved", row, dict(
-                command_id=decision,
-                payment_id=payment_id,
-                draft_version=body.version,
-                decision_id=decision,
-            ))
+        STORE.delete_challenges(payment_id)
+        outcome = {"bank_status": "Принят банком", "signed_at": now(), "confirmed_at": now(), "decision_id": decision, "balance": f"{balance:.2f}"}
+    _commit_sign_outcome(actor, row, payment_id, body.version, decision, outcome, balance=balance)
     return outcome
 
 
@@ -823,50 +1167,53 @@ class Change(Version):
 
 
 @app.post("/payments/{payment_id}/cancel")
-async def cancel(payment_id: str, body: Version, request: Request):
+async def cancel(
+    payment_id: str,
+    body: Version,
+    request: Request,
+    idempotency_key: str | None = Header(default=None),
+):
     actor = verify(request)
     row, data, payment = find_payment(actor["id"], payment_id)
     eligible(data, payment, body.version)
-    with DB:
-        DB.execute("DELETE FROM challenges WHERE payment=?", (payment_id,))
-        if BROKERS:
-            emit("CancelDraft", row, dict(command_id=str(uuid4()), payment_id=payment_id, draft_version=body.version))
-        replace(row, data | dict(status="submitting" if BROKERS else "cancelled",
-                                 answer="Запрошена отмена черновика." if BROKERS else "Черновик отменён. Платёж не отправлен.",
-                                 trace=data.get("trace", []) + [dict(operation="Отмена черновика", outcome="Запрошена пользователем")]))
+    STORE.delete_challenges(payment_id)
+    if BROKERS:
+        emit("CancelDraft", row, {"command_id": idempotency_key or str(uuid4()), "payment_id": payment_id, "draft_version": body.version})
+    replace(row, data | {"status": "submitting" if BROKERS else "cancelled",
+                             "answer": "Запрошена отмена черновика." if BROKERS else "Черновик отменён. Платёж не отправлен.",
+                             "trace": data.get("trace", []) + [{"operation": "Отмена черновика", "outcome": "Запрошена пользователем"}]})
     return {"ok": True}
 
 
-async def _edit_payment(payment_id: str, body: Change, request: Request):
+async def _edit_payment(payment_id: str, body: Change, request: Request, idempotency_key: str | None = None):
     actor = verify(request)
     row, data, payment = find_payment(actor["id"], payment_id)
     eligible(data, payment, body.version)
     cleaned_purpose = body.purpose.strip()
     if not cleaned_purpose:
         raise HTTPException(422, "Укажите назначение платежа.")
-    with DB:
-        DB.execute("DELETE FROM challenges WHERE payment=?", (payment_id,))
-        if BROKERS:
-            emit("EditDraft", row, dict(
-                command_id=str(uuid4()),
-                payment_id=payment_id,
-                draft_version=body.version,
-                changes={"purpose": cleaned_purpose},
-            ))
-            replace(row, data | dict(status="submitting", answer="Обновляем реквизиты…"))
-        else:
-            replace(row, data | dict(payment=payment | dict(purpose=cleaned_purpose, version=body.version + 1)))
+    STORE.delete_challenges(payment_id)
+    if BROKERS:
+        emit("EditDraft", row, {
+            "command_id": idempotency_key or str(uuid4()),
+            "payment_id": payment_id,
+            "draft_version": body.version,
+            "changes": {"purpose": cleaned_purpose},
+        })
+        replace(row, data | {"status": "submitting", "answer": "Обновляем реквизиты…"})
+    else:
+        replace(row, data | {"payment": payment | {"purpose": cleaned_purpose, "version": body.version + 1}})
     return {"ok": True}
 
 
 @app.patch("/payments/{payment_id}")
-async def edit(payment_id: str, body: Change, request: Request):
-    return await _edit_payment(payment_id, body, request)
+async def edit(payment_id: str, body: Change, request: Request, idempotency_key: str | None = Header(default=None)):
+    return await _edit_payment(payment_id, body, request, idempotency_key)
 
 
 @app.post("/payments/{payment_id}/edit")
-async def edit_post(payment_id: str, body: Change, request: Request):
-    return await _edit_payment(payment_id, body, request)
+async def edit_post(payment_id: str, body: Change, request: Request, idempotency_key: str | None = Header(default=None)):
+    return await _edit_payment(payment_id, body, request, idempotency_key)
 
 
 distribution = Path(__file__).resolve().parents[1] / "dist"

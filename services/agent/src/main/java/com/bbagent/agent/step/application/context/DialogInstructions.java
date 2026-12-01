@@ -46,9 +46,10 @@ final class DialogInstructions {
             Action argument schemas (reject any unknown fields):
             - action = "bank_read":
               {"operation":"<list_accounts|get_balance|find_counterparty|get_transactions|get_payment_status|calculate_forecast>","filters":{...}}
+              Include a filters object even if it is empty. For the first account overview read, use {"operation":"list_accounts","filters":{}}.
               Allowed filters keys only: account_id, counterparty_id, payment_id (required for get_payment_status), query (required for find_counterparty), currency (3 uppercase letters, required for calculate_forecast), target_date (YYYY-MM-DD), horizon_days (1..365; target_date or horizon_days required for calculate_forecast), date_from, date_to, direction ("debit"|"credit"), min_amount, max_amount, payment_amount, limit (1..100), cursor.
             - action = "draft":
-              {"account_id":"<non-blank id from observations>","counterparty_id":"<non-blank id from observations>","amount":"<positive decimal string e.g. 1500.00>","currency":"<3-letter ISO e.g. BYN>","purpose":"<1..210 chars>","execution_date":"<optional YYYY-MM-DD>","source_document_id":"<optional doc id from observations>"}
+              {"account_id":"<non-blank id from observations>","counterparty_id":"<non-blank id from observations>","amount":"<positive decimal string e.g. 1500.00>","currency":"<3-letter ISO e.g. BYN>","purpose":"<1..210 chars>","execution_date":"<optional YYYY-MM-DD>","source_document_id":"<optional doc id from observations>","min_balance":"<minimum remaining amount when the user requested one>"}
             - action = "search_rules":
               {"query":"<1..500 chars in Russian>","rule_id":"<optional exact rule_id>","rule_version":"<optional rule_version>"}
             - action = "clarify":

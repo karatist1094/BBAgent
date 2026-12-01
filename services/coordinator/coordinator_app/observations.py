@@ -49,9 +49,9 @@ def bank_result_to_observation(payload: dict[str, Any], obs_id: str) -> dict[str
                 obs["balance"] = bal
             return obs
 
-        if clean.get("missing_fields") or clean.get("status") == "UNAVAILABLE":
+        if clean.get("missing_fields") or clean.get("status") in ("UNAVAILABLE", "ERROR", "FAILED"):
             obs["kind"] = "balance"
-            for field in ("account_id", "accounts", "missing_fields", "reason"):
+            for field in ("account_id", "accounts", "missing_fields", "status", "error_code", "reason", "next_step"):
                 if field in clean and clean[field] is not None:
                     obs[field] = clean[field]
             return obs
@@ -136,6 +136,7 @@ def bank_result_to_observation(payload: dict[str, Any], obs_id: str) -> dict[str
                 ("execution_date", clean.get("execution_date") or draft_data.get("execution_date")),
                 ("status", clean.get("status") or draft_data.get("status")),
                 ("draft_version", clean.get("draft_version") or draft_data.get("draft_version")),
+                ("min_balance", clean.get("min_balance") or draft_data.get("min_balance")),
                 ("policy_checks", clean.get("policy_checks") or draft_data.get("policy_checks")),
             )
             if v is not None
@@ -244,7 +245,7 @@ def draft_result_to_card(
     )
     currency = payload.get("currency") or args.get("currency") or "BYN"
 
-    return {
+    card: dict[str, Any] = {
         "payment_id": str(payload["payment_id"]),
         "draft_version": int(payload.get("draft_version", 1)),
         "recipient": str(recipient),
@@ -255,3 +256,12 @@ def draft_result_to_card(
         "fee": fee,
         "total": total,
     }
+    min_balance = payload.get("min_balance") or args.get("min_balance")
+    if min_balance is not None and str(min_balance).strip():
+        card["min_balance"] = _decimal_str(min_balance)
+    document_id = payload.get("document_id") or (
+        payload.get("draft", {}).get("document_id") if isinstance(payload.get("draft"), dict) else None
+    )
+    if document_id is not None and str(document_id).strip():
+        card["document_id"] = str(document_id)
+    return card

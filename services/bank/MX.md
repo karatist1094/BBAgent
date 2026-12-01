@@ -7,8 +7,10 @@
 В PowerShell из корня репозитория. Основной Compose запускает `app.main:app` с общей базой банка. Этот сценарий запускает отдельный локальный инструмент с изолированной базой для презентации MX.
 
 ```powershell
+docker compose up -d app_postgres
 cd services/bank
 uv sync --locked
+$env:MX_DEMO_DB_URL = 'postgresql://bank:bank_dev@127.0.0.1:5432/bank'
 $env:MX_DEMO_SECRET = uv run python -c "import secrets; print(secrets.token_hex(32))"
 $env:MX_DEMO_DIRECTOR_PASSWORD = Read-Host "Тестовый пароль директора (от 12 символов)" -MaskInput
 $env:MX_DEMO_ACCOUNTANT_PASSWORD = Read-Host "Тестовый пароль бухгалтера (от 12 символов, опционально)" -MaskInput
@@ -16,7 +18,7 @@ if (!$env:MX_DEMO_ACCOUNTANT_PASSWORD) { Remove-Item Env:MX_DEMO_ACCOUNTANT_PASS
 uv run --locked python -m mx_demo
 ```
 
-Откройте [локальную карточку](http://127.0.0.1:8082). Пароли ролей должны различаться. Для повторного запуска с сохранённой БД оставьте прежний `MX_DEMO_SECRET`, он участвует в проверке ключей повтора и OTP. По умолчанию БД находится в `.mx-state/demo.sqlite3`. Переменные `MX_DEMO_DB` и `MX_DEMO_PORT` задают отдельную БД и порт. Банк и локальный инструмент используют одни схемы из `app/mx_schemas`. Команда `uv run python scripts/fetch_schemas.py` скачивает эталонные файлы ISO и проверяет их SHA-256. Сервер запускается на loopback.
+Откройте [локальную карточку](http://127.0.0.1:8082). Пароли ролей должны различаться. Для повторного запуска с сохранённой БД оставьте прежний `MX_DEMO_SECRET`, он участвует в проверке ключей повтора и OTP. Задайте `MX_DEMO_DB_URL` для подключения к PostgreSQL. Демо хранит данные в отдельной схеме `mx_demo`. Переменная `MX_DEMO_PORT` задаёт порт. Банк и локальный инструмент используют одни схемы из `app/mx_schemas`. Команда `uv run python scripts/fetch_schemas.py` скачивает эталонные файлы ISO и проверяет их SHA-256. Сервер запускается на loopback.
 
 ## Сценарии
 

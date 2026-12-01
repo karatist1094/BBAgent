@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -13,7 +13,9 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    db_url: str = Field(default="sqlite:///./data/coordinator.sqlite3")
+    db_url: str = Field(
+        default="postgresql+psycopg://coordinator:coordinator_dev@127.0.0.1:5432/coordinator"
+    )
     kafka_bootstrap: str = Field(default="127.0.0.1:19092")
     kafka_group_id: str = Field(default="bbagent-coordinator")
     rabbitmq_url: str = Field(default="amqp://guest:guest@127.0.0.1:5672//")
@@ -25,7 +27,22 @@ class Settings(BaseSettings):
     agent_retry_backoff_seconds: float = Field(default=1.0, ge=0.0, le=30.0)
 
     max_steps_per_run: int = Field(default=8, ge=1, le=20)
-    allow_cancel_draft_action: bool = Field(default=False)
+    max_run_prompt_chars: int = Field(default=48000, ge=1000, le=500000)
+    allow_cancel_draft_action: bool = Field(default=True)
+
+    @field_validator("db_url")
+    @classmethod
+    def _enforce_postgres_db_url(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped or stripped.lower().startswith("sqlite"):
+            raise ValueError("SQLite is not supported; db_url must be a PostgreSQL DSN")
+        if stripped.startswith("postgresql://"):
+            return stripped.replace("postgresql://", "postgresql+psycopg://", 1)
+        if stripped.startswith("postgres://"):
+            return stripped.replace("postgres://", "postgresql+psycopg://", 1)
+        if not stripped.startswith("postgresql+psycopg://"):
+            raise ValueError("db_url must use postgresql+psycopg:// (or postgresql://)")
+        return stripped
 
     ui_commands_topic: str = Field(default="ui.commands")
     ui_events_topic: str = Field(default="ui.events")

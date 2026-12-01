@@ -1,0 +1,450 @@
+import base64
+import hashlib
+import json
+import os
+import time
+from unittest.mock import AsyncMock, patch
+from urllib.parse import parse_qs, quote_plus, urlsplit
+from uuid import uuid4
+
+import httpx
+import psycopg
+import pytest
+from fastapi.testclient import TestClient
+from psycopg import sql
+
+os.environ["BBAGENT_DB_URL"] = "memory://"
+os.environ.pop("BBAGENT_KAFKA", None)
+
+import backend.app as web_app
+from backend.app import (
+    BANK_TIMEOUT,
+    PROFILE_TIMEOUT,
+    STORE,
+    app,
+    mask_pii,
+    normalize_run_updated,
+)
+from backend.db import PG_SCHEMA_SQL, PostgresWebStore, normalize_pg_dsn
+
+
+def test_redirect_login_requires_state_uses_pkce_and_issues_secure_cookie(monkeypatch):
+    monkeypatch.setattr(web_app, "OIDC_AUTH_URL", "https://id.example.test/oidc/auth")
+    monkeypatch.setattr(web_app, "OIDC_REDIRECT_URI", "https://app.example.test/auth/callback")
+    monkeypatch.setattr(web_app, "COOKIE", "__Host-bbagent_bank")
+    monkeypatch.setenv("BBAGENT_KEYCLOAK_CLIENT_ID", "bbagent")
+    exchange = AsyncMock(return_value="local-test-access-token")
+    monkeypatch.setattr(web_app, "_exchange_keycloak_token", exchange)
+    monkeypatch.setattr(
+        web_app, "_resolve_profile_bearer", AsyncMock(return_value=("owner", "2", "3", True))
+    )
+    web_app.limiter.reset()
+    client = TestClient(app, base_url="https://app.example.test", follow_redirects=False)
+    start = client.get("/auth/start")
+    assert start.status_code == 303
+    params = parse_qs(urlsplit(start.headers["location"]).query)
+    state, verifier = client.cookies[web_app.OIDC_COOKIE].split(".")
+    assert params["state"] == [state]
+    assert params["code_challenge_method"] == ["S256"]
+    expected = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=")
+    assert params["code_challenge"] == [expected.decode()]
+    assert client.get("/auth/callback", params={"state": "unrelated", "code": "code"}).status_code == 400
+    exchange.assert_not_awaited()
+    result = client.get("/auth/callback", params={"state": state, "code": "code"})
+    assert result.status_code == 303
+    assert result.headers["cache-control"] == "no-store"
+    exchange.assert_awaited_once_with({
+        "grant_type": "authorization_code", "redirect_uri": "https://app.example.test/auth/callback",
+        "code": "code", "code_verifier": verifier,
+    })
+    assert web_app.OIDC_COOKIE not in client.cookies
+    assert STORE.get_session(client.cookies["__Host-bbagent_bank"])["owner_id"] == "owner"
+    assert client.post("/auth/login", json={"username": "u", "password": "p"}).status_code == 405
+
+
+def test_postgres_session_survives_store_restart():
+    dsn = os.getenv("WEB_TEST_DB_URL")
+    if not dsn:
+        pytest.skip("Set WEB_TEST_DB_URL to run the PostgreSQL integration test")
+    schema = f"web_test_{uuid4().hex}"
+    identifier = sql.Identifier(schema)
+    with psycopg.connect(dsn, autocommit=True) as db:
+        db.execute(sql.SQL("CREATE SCHEMA {}").format(identifier))
+        separator = "&" if "?" in dsn else "?"
+        isolated = f"{dsn}{separator}options={quote_plus(f'-csearch_path={schema}')}"
+        try:
+            store = PostgresWebStore(isolated)
+            try:
+                store.open()
+                store.create_session(
+                    "session-id", "actor-1", "client-1", 1, "csrf", "owner-1", None, time.time() + 60
+                )
+            finally:
+                store.close()
+            restarted = PostgresWebStore(isolated)
+            try:
+                restarted.open()
+                assert restarted.get_session("session-id")["owner_id"] == "owner-1"
+                assert restarted.get_session("unrelated-session") is None
+            finally:
+                restarted.close()
+        finally:
+            db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(identifier))
+
+
+@pytest.fixture(autouse=True)
+def _reset_env_and_db():
+    orig_brokers = web_app.BROKERS
+    orig_bank = web_app.BANK_URL
+    yield
+    web_app.BROKERS = orig_brokers
+    web_app.BANK_URL = orig_bank
+    os.environ.pop("BBAGENT_BANK_OTP_URL", None)
+
+
+def _create_kafka_draft(client: TestClient, csrf: str, key: str = "draft-1", payment_id: str = "p-1001", doc_id: str = "1001"):
+    res = client.post(
+        "/chat",
+        headers={"X-CSRF-Token": csrf, "Idempotency-Key": key},
+        json={"message": "Заплати ООО Ромашка 100 BYN"},
+    )
+    assert res.status_code == 202
+    run_id = res.json()["run_id"]
+    row = STORE.get_owned_run(STORE.get_session(client.cookies["bbagent"])["id"], run_id)
+    assert row is not None
+    data = normalize_run_updated(
+        json.loads(row["data"]),
+        {
+            "version": 2,
+            "state": "WAITING_CONFIRMATION",
+            "card": {
+                "payment_id": payment_id,
+                "document_id": doc_id,
+                "draft_version": 1,
+                "recipient": "ООО Ромашка",
+                "account_id": "BY00UNBS30120000000000000000",
+                "purpose": "Оплата услуг",
+                "amount": "100.00",
+                "currency": "BYN",
+                "fee": "0.00",
+                "total": "100.00",
+                "min_balance": "500.00",
+            },
+        },
+    )
+    STORE.set_run_snapshot(run_id, 2, data)
+    return run_id
+
+
+def test_session_expiry_and_timeouts():
+    assert BANK_TIMEOUT == 3.0
+    assert PROFILE_TIMEOUT == 3.0
+    client = TestClient(app)
+    res = client.get("/session")
+    assert res.status_code == 200
+    sid = client.cookies["bbagent"]
+    row = STORE.get_session(sid)
+    assert row is not None and row["expires_at"] > time.time()
+
+    STORE.expire_session(sid, time.time() - 10)
+    assert client.get("/runs").status_code == 401
+    assert STORE.get_session(sid) is None
+
+
+def test_confirm_timeout_before_sign_allows_retry_and_new_challenge():
+    client = TestClient(app)
+    csrf = client.get("/session").json()["csrf"]
+    sid = client.cookies["bbagent"]
+    STORE.set_session_actor_client(sid, "10", "20", 1)
+
+    web_app.BROKERS = "kafka:9092"
+    web_app.BANK_URL = "http://bank:8000"
+    _create_kafka_draft(client, csrf, key="timeout-draft-1", payment_id="p-timeout-1", doc_id="1001")
+
+    seen_headers = []
+
+    class MockClient:
+        def __init__(self, *args, **kwargs):
+            self.timeout = kwargs.get("timeout")
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, json=None, headers=None):
+            seen_headers.append((url, headers))
+            req = httpx.Request("POST", url)
+            if url.endswith("/otp"):
+                return httpx.Response(201, json={"challengeId": "c1"}, request=req)
+            if url.endswith("/sign"):
+                if len([u for u, _ in seen_headers if u.endswith("/sign")]) == 1:
+                    raise httpx.ReadTimeout("bank timeout", request=req)
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": 1001,
+                        "status": {"id": 17020, "name": "Принят банком"},
+                        "attributes": [
+                            {"enumName": "DOCUMENT_DATE", "value": "01.12.2026"},
+                            {"enumName": "COMMON_COLUMNS_DATE_RECEIVED", "value": "01.12.2026 12:00:00"},
+                        ],
+                    },
+                    request=req,
+                )
+            raise AssertionError(f"Unexpected POST {url}")
+
+        async def get(self, url, headers=None):
+            seen_headers.append((url, headers))
+            req = httpx.Request("GET", url)
+            return httpx.Response(
+                200,
+                json={"id": 1001, "status": {"id": 17010, "name": "Готов к подписанию"}},
+                request=req,
+            )
+
+    with patch("backend.app.httpx.AsyncClient", MockClient):
+        ch = client.post(
+            "/payments/p-timeout-1/challenge",
+            headers={"X-CSRF-Token": csrf, "Idempotency-Key": "otp-req-1", "X-Request-ID": "11111111-1111-1111-1111-111111111111"},
+            json={"version": 1},
+        )
+        assert ch.status_code == 200
+        token = ch.json()["token"]
+
+        # First /confirm times out before /sign completes; GET sees 17010 (unsigned) -> 504, not locked pending
+        first = client.post(
+            "/payments/p-timeout-1/confirm",
+            headers={"X-CSRF-Token": csrf, "Idempotency-Key": "sign-req-1"},
+            json={"version": 1, "token": token, "code": "420156"},
+        )
+        assert first.status_code == 504
+
+        # Retry /confirm with same token & code succeeds, and does NOT substitute now() for missing signed_at
+        second = client.post(
+            "/payments/p-timeout-1/confirm",
+            headers={"X-CSRF-Token": csrf, "Idempotency-Key": "sign-req-1"},
+            json={"version": 1, "token": token, "code": "420156"},
+        )
+        assert second.status_code == 200
+        outcome = second.json()
+        assert outcome["bank_status"] == "Принят банком"
+        assert "signed_at" not in outcome
+        assert outcome["document_date"] == "01.12.2026"
+        assert outcome["bank_accepted_at"] == "01.12.2026 12:00:00"
+        assert outcome["confirmed_at"]
+
+    otp_headers = next(h for u, h in seen_headers if u.endswith("/otp"))
+    assert otp_headers["X-Idempotency-Key"] == "otp-req-1"
+    assert otp_headers["X-Request-ID"] == "11111111-1111-1111-1111-111111111111"
+    sign_headers = next(h for u, h in seen_headers if u.endswith("/sign"))
+    assert sign_headers["X-Idempotency-Key"] == "sign-req-1"
+    assert "X-Request-ID" in sign_headers
+
+
+def test_confirm_timeout_after_sign_returns_actual_status():
+    client = TestClient(app)
+    csrf = client.get("/session").json()["csrf"]
+    sid = client.cookies["bbagent"]
+    STORE.set_session_actor_client(sid, "10", "20", 1)
+
+    web_app.BROKERS = "kafka:9092"
+    web_app.BANK_URL = "http://bank:8000"
+    _create_kafka_draft(client, csrf, key="timeout-draft-2", payment_id="p-timeout-2", doc_id="1002")
+
+    class MockClientAlreadySigned:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, json=None, headers=None):
+            req = httpx.Request("POST", url)
+            if url.endswith("/otp"):
+                return httpx.Response(201, json={"challengeId": "c2"}, request=req)
+            if url.endswith("/sign"):
+                raise httpx.ReadTimeout("timeout after sign", request=req)
+            raise AssertionError(f"Unexpected POST {url}")
+
+        async def get(self, url, headers=None):
+            req = httpx.Request("GET", url)
+            return httpx.Response(
+                200,
+                json={"id": 1002, "status": {"id": 17020, "name": "Принят банком"}, "signed_at": "2026-12-01T10:05:00Z"},
+                request=req,
+            )
+
+    with patch("backend.app.httpx.AsyncClient", MockClientAlreadySigned):
+        token = client.post("/payments/p-timeout-2/challenge", headers={"X-CSRF-Token": csrf}, json={"version": 1}).json()["token"]
+        res = client.post(
+            "/payments/p-timeout-2/confirm",
+            headers={"X-CSRF-Token": csrf, "Idempotency-Key": "sign-req-2"},
+            json={"version": 1, "token": token, "code": "420156"},
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["bank_status"] == "Принят банком"
+        assert body["signed_at"] == "2026-12-01T10:05:00Z"
+
+
+def test_normalize_run_updated_structured_fields():
+    current = {"message": "Заплати", "status": "working", "answer": "Обрабатываем…"}
+    updated = normalize_run_updated(
+        current,
+        {
+            "version": 3,
+            "state": "WAITING_CLARIFICATION",
+            "answer": "Выберите получателя",
+            "choices": [{"id": "cp-1", "label": "ООО Агро", "message": "Выбери ООО Агро"}],
+            "sources": [{"id": "op-1", "type": "document", "label": "Платёж #1", "step_id": "s1", "operation": "search"}],
+            "forecast": {
+                "currency": "BYN", "balance": "1000.00", "incoming": "0.00", "outgoing": "700.00",
+                "expected": "300.00", "horizon": "до 04.12.2026", "balance_date": "03.12.2026",
+                "target_date": "04.12.2026", "assumptions": ["Аренда 700 BYN"], "gaps": [], "sources": ["tx-1"],
+            },
+            "trace": [{"step_id": "s1", "operation": "search", "outcome": "OK", "status": "done", "at": "2026-12-01T10:00:00Z"}],
+            "next_step": "Уточните контрагента",
+        },
+    )
+    assert updated["choices"][0]["id"] == "cp-1"
+    assert updated["sources"][0]["step_id"] == "s1"
+    assert updated["forecast"]["target_date"] == "04.12.2026"
+    assert updated["trace"][0]["step_id"] == "s1"
+    assert updated["next_step"] == "Уточните контрагента"
+
+
+def test_security_headers_and_pii_masking():
+    client = TestClient(app)
+    res = client.get("/health")
+    assert res.status_code == 200
+    assert res.headers["x-frame-options"] == "DENY"
+    assert res.headers["x-content-type-options"] == "nosniff"
+    assert res.headers["referrer-policy"] == "no-referrer"
+    assert "strict-transport-security" in res.headers
+    assert "default-src 'self'" in res.headers["content-security-policy"]
+
+    masked = mask_pii("IBAN BY00UNBS30120000000000000000 УНП 191234567 тел +375 29 123-45-67")
+    assert "3012000000000000" not in masked
+    assert "191234567" not in masked
+    assert "123-45-67" not in masked
+
+
+def test_voice_transcribe_validation_and_proxy():
+    client = TestClient(app)
+    csrf = client.get("/session").json()["csrf"]
+
+    # Bad MIME type rejected
+    bad_mime = client.post(
+        "/api/voice/transcribe",
+        headers={"X-CSRF-Token": csrf},
+        files={"file": ("note.txt", b"hello", "text/plain")},
+    )
+    assert bad_mime.status_code == 422
+
+    # Valid audio proxied to VOICE_URL
+    class MockVoiceClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, files=None, headers=None):
+            req = httpx.Request("POST", url)
+            return httpx.Response(200, json={"text": "Проверь баланс", "language": "ru", "duration_ms": 840}, request=req)
+
+    with patch("backend.app.httpx.AsyncClient", MockVoiceClient):
+        ok = client.post(
+            "/api/voice/transcribe",
+            headers={"X-CSRF-Token": csrf},
+            files={"file": ("voice.webm", b"\x1a\x45\xdf\xa3audio", "audio/webm")},
+        )
+        assert ok.status_code == 200
+        assert ok.json() == {"text": "Проверь баланс", "language": "ru", "duration_ms": 840}
+
+
+def test_rate_limit_enforced():
+    client = TestClient(app)
+    csrf = client.get("/session").json()["csrf"]
+    web_app.limiter.reset()
+    # OTP_RATE_LIMIT defaults to 10/minute; 11th call should hit 429
+    for idx in range(10):
+        res = client.post(
+            "/payments/nonexistent-pay/challenge",
+            headers={"X-CSRF-Token": csrf},
+            json={"version": 1},
+        )
+        assert res.status_code == 404
+    limited = client.post(
+        "/payments/nonexistent-pay/challenge",
+        headers={"X-CSRF-Token": csrf},
+        json={"version": 1},
+    )
+    assert limited.status_code == 429
+    assert limited.json()["code"] == "RATE_LIMITED"
+
+
+def test_postgres_store_dsn_and_mock_pool():
+    with pytest.raises(RuntimeError):
+        normalize_pg_dsn("sqlite:///tmp/test.db")
+    assert normalize_pg_dsn("postgres://u:p@db:5432/web") == "postgresql://u:p@db:5432/web"
+    assert "BIGSERIAL" in PG_SCHEMA_SQL
+
+    store = PostgresWebStore("postgresql://u:p@db:5432/web")
+    executed = []
+
+    class FakeCursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            executed.append((sql, params))
+            return self
+
+        def fetchone(self):
+            return {"id": "s1", "actor": "a1"}
+
+    class FakeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return FakeCursor()
+
+        def execute(self, sql, params=None):
+            executed.append((sql, params))
+            return FakeCursor()
+
+        def commit(self):
+            pass
+
+    class FakePool:
+        def open(self):
+            pass
+
+        def close(self):
+            pass
+
+        def connection(self):
+            return FakeConn()
+
+    store.pool = FakePool()
+    store.open()
+    row = store.get_session("s1")
+    assert row == {"id": "s1", "actor": "a1"}
+    assert any("CREATE TABLE IF NOT EXISTS sessions" in sql for sql, _ in executed)
+    assert any("SELECT * FROM sessions WHERE id=%s" in sql for sql, _ in executed)

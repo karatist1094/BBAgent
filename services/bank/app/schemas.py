@@ -19,6 +19,7 @@ class CreateDocumentInput(StrictSchema):
     docType: Literal["PAYDOCBY"]
     serviceType: Literal["MOBILE_CLIENT", "INTERNET_CLIENT"]
     customerCreatorId: StrictInt = Field(gt=0)
+    minBalance: StrictStr | None = Field(default=None, max_length=32)
 
 
 class PatchDocumentInput(StrictSchema):

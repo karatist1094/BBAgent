@@ -6,23 +6,29 @@ x-restart: &default-restart
     - bbagent-net
 
 services:
-  kc_postgres:
+  app_postgres:
     <<: *default-restart
-    image: postgres:18-alpine
+    image: pgvector/pgvector:pg17
     environment:
-      POSTGRES_USER: ${KC_DB_USER:-postgres}
-      POSTGRES_PASSWORD: ${KC_DB_PASS:-postgres_dev}
-      POSTGRES_DB: ${KC_DB_NAME:-keycloak_dev}
+      POSTGRES_USER: ${APP_POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${APP_POSTGRES_PASSWORD:-postgres_dev}
+      POSTGRES_DB: ${APP_POSTGRES_DB:-postgres}
       POSTGRES_INITDB_ARGS: --encoding=UTF8
+      BANK_DB_PASSWORD: ${BANK_DB_PASSWORD:-bank_dev}
+      COORDINATOR_DB_PASSWORD: ${COORDINATOR_DB_PASSWORD:-coordinator_dev}
+      WEB_DB_PASSWORD: ${WEB_DB_PASSWORD:-web_dev}
+      KNOWLEDGE_DB_PASSWORD: ${KNOWLEDGE_DB_PASSWORD:-knowledge_dev}
+      KC_DB_PASS: ${KC_DB_PASS:-keycloak_dev}
     ports:
-      - "127.0.0.1:${KC_DB_PORT:-5433}:5432"
+      - "127.0.0.1:${APP_POSTGRES_PORT:-5432}:5432"
     volumes:
-      - kc_postgres_data:/var/lib/postgresql
+      - app_postgres_data:/var/lib/postgresql/data
+      - ./infra/postgres/init-dbs.sql:/docker-entrypoint-initdb.d/init-dbs.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${KC_DB_USER:-postgres} -d ${KC_DB_NAME:-keycloak_dev} || exit 1"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${APP_POSTGRES_USER:-postgres} -d ${APP_POSTGRES_DB:-postgres} || exit 1"]
       interval: 5s
       timeout: 5s
-      retries: 10
+      retries: 15
 
   keycloak:
     <<: *default-restart
@@ -33,16 +39,16 @@ services:
       KC_BOOTSTRAP_ADMIN_USERNAME: ${KC_ADMIN_USERNAME:-admin}
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_ADMIN_PASSWORD:-admin_dev}
       KC_DB: postgres
-      KC_DB_URL: jdbc:postgresql://kc_postgres:5432/${KC_DB_NAME:-keycloak_dev}
-      KC_DB_USERNAME: ${KC_DB_USER:-postgres}
-      KC_DB_PASSWORD: ${KC_DB_PASS:-postgres_dev}
+      KC_DB_URL: ${KC_DB_URL:-jdbc:postgresql://app_postgres:5432/keycloak}
+      KC_DB_USERNAME: ${KC_DB_USER:-keycloak}
+      KC_DB_PASSWORD: ${KC_DB_PASS:-keycloak_dev}
       KC_HTTP_ENABLED: "true"
       KC_HEALTH_ENABLED: "true"
     ports:
-      - "${KC_PORT:-8180}:8080"
+      - "127.0.0.1:${KC_PORT:-8180}:8080"
       - "127.0.0.1:${KC_HEALTH_PORT:-9000}:9000"
     depends_on:
-      kc_postgres:
+      app_postgres:
         condition: service_healthy
     healthcheck:
       test:
@@ -58,7 +64,7 @@ services:
   redis:
     <<: *default-restart
     image: redis:8.0-alpine
-    command: redis-server --requirepass ${REDIS_PASS:-redis_dev}
+    command: ["sh", "-ec", 'exec redis-server --requirepass "$$REDIS_PASS"']
     environment:
       REDIS_PASS: ${REDIS_PASS:-redis_dev}
     ports:
@@ -66,7 +72,7 @@ services:
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli -a ${REDIS_PASS:-redis_dev} ping || exit 1"]
+      test: ["CMD-SHELL", 'REDISCLI_AUTH="$$REDIS_PASS" redis-cli ping']
       interval: 5s
       timeout: 3s
       retries: 10
@@ -106,7 +112,7 @@ services:
       KC_ADMIN_SECRET: ${KC_ADMIN_SECRET:-bbagent-admin-secret-dev}
       KC_ADMIN_USERNAME: ${KC_ADMIN_USERNAME:-admin}
       KC_ADMIN_PASSWORD: ${KC_ADMIN_PASSWORD:-admin_dev}
-      KC_VERIFY_SSL: "false"
+      KC_VERIFY_SSL: ${KC_VERIFY_SSL:-false}
       KC_BOOTSTRAP_USER_PASSWORD: ${KC_BOOTSTRAP_USER_PASSWORD:-bbagent-demo-123}
       REDIS_HOST: redis
       REDIS_PORT: "6379"
@@ -145,7 +151,7 @@ services:
       KC_ADMIN_SECRET: ${KC_ADMIN_SECRET:-bbagent-admin-secret-dev}
       KC_ADMIN_USERNAME: ${KC_ADMIN_USERNAME:-admin}
       KC_ADMIN_PASSWORD: ${KC_ADMIN_PASSWORD:-admin_dev}
-      KC_VERIFY_SSL: "false"
+      KC_VERIFY_SSL: ${KC_VERIFY_SSL:-false}
       KC_BOOTSTRAP_ON_STARTUP: "false"
       REDIS_HOST: redis
       REDIS_PORT: "6379"
@@ -158,7 +164,7 @@ services:
       RABBITMQ_USER: ${RABBITMQ_USER:-admin}
       RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-rabbit_dev}
     ports:
-      - "${PROFILE_PORT:-8101}:8000"
+      - "127.0.0.1:${PROFILE_PORT:-8101}:8000"
       - "127.0.0.1:${PROFILE_GRPC_PORT:-50051}:50051"
     expose:
       - "50051"
@@ -224,37 +230,20 @@ services:
       - bbagent-net
     restart: "no"
 
-  knowledge_postgres:
-    <<: *default-restart
-    image: pgvector/pgvector:pg17
-    environment:
-      POSTGRES_USER: ${KNOWLEDGE_DB_USER:-knowledge}
-      POSTGRES_PASSWORD: ${KNOWLEDGE_DB_PASS:-knowledge_dev}
-      POSTGRES_DB: ${KNOWLEDGE_DB_NAME:-knowledge}
-    ports:
-      - "127.0.0.1:${KNOWLEDGE_DB_PORT:-5434}:5432"
-    volumes:
-      - knowledge_postgres_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${KNOWLEDGE_DB_USER:-knowledge} -d ${KNOWLEDGE_DB_NAME:-knowledge} || exit 1"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-
   knowledge:
     <<: *default-restart
     build:
       context: ./services/knowledge
       dockerfile: Dockerfile
     environment:
-      DATABASE_URL: postgresql+psycopg://${KNOWLEDGE_DB_USER:-knowledge}:${KNOWLEDGE_DB_PASS:-knowledge_dev}@knowledge_postgres:5432/${KNOWLEDGE_DB_NAME:-knowledge}
+      DATABASE_URL: ${KNOWLEDGE_DB_URL:-postgresql+psycopg://knowledge:knowledge_dev@app_postgres:5432/knowledge}
       APP_MODE: all
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       KAFKA_GROUP_ID: bbagent-knowledge
     ports:
-      - "${KNOWLEDGE_PORT:-8081}:8080"
+      - "127.0.0.1:${KNOWLEDGE_PORT:-8081}:8080"
     depends_on:
-      knowledge_postgres:
+      app_postgres:
         condition: service_healthy
       kafka_init:
         condition: service_completed_successfully
@@ -271,20 +260,22 @@ services:
       context: ./services/bank
       dockerfile: Dockerfile
     environment:
-      BANK_DB_PATH: /app/data/mock_bank.sqlite3
+      BANK_DB_URL: ${BANK_DB_URL:-postgresql://bank:bank_dev@app_postgres:5432/bank}
       BANK_OTP_CODE: ${BANK_OTP_CODE:-123456}
       BANK_OTP_TTL_SECONDS: ${BANK_OTP_TTL_SECONDS:-300}
       BANK_SEED_PATH: /app/app/data/seed.json
       BANK_RATE_LIMIT: ${BANK_RATE_LIMIT:-100/minute}
+      BANK_ALLOW_FAULT_INJECTION: ${BANK_ALLOW_FAULT_INJECTION:-true}
+      BANK_ALLOW_SCENARIO_RESET: ${BANK_ALLOW_SCENARIO_RESET:-true}
       PROFILE_GRPC_TARGET: profile_service:50051
       BANK_KAFKA_BOOTSTRAP: kafka:9092
       BANK_KAFKA_GROUP_ID: bbagent-mock-bank
       BANK_OWNER_CLIENT_MAP: ${BANK_OWNER_CLIENT_MAP:-}
     ports:
-      - "${BANK_PORT:-${MOCK_BANK_PORT:-8002}}:8000"
-    volumes:
-      - bank_data:/app/data
+      - "127.0.0.1:${BANK_PORT:-${MOCK_BANK_PORT:-8002}}:8000"
     depends_on:
+      app_postgres:
+        condition: service_healthy
       profile_service:
         condition: service_healthy
       kafka_init:
@@ -303,17 +294,22 @@ services:
       dockerfile: Dockerfile
     environment:
       SPRING_PROFILES_ACTIVE: ${AGENT_SPRING_PROFILES:-test}
-      AGENT_LLM_PROVIDER:
-      AGENT_LLM_BASE_URL:
-      AGENT_LLM_ALLOWED_HOSTS:
-      AGENT_LLM_MODEL:
-      AGENT_LLM_API_KEY:
-      AGENT_LLM_RESPONSE_FORMAT_TYPE:
-      AGENT_LLM_TIMEOUT_MS:
+      AGENT_LLM_PROVIDER: ${AGENT_LLM_PROVIDER:-fake}
+      AGENT_LLM_BASE_URL: ${AGENT_LLM_BASE_URL:-http://localhost:11434/v1}
+      AGENT_LLM_ALLOWED_HOSTS: ${AGENT_LLM_ALLOWED_HOSTS:-localhost,127.0.0.1}
+      AGENT_LLM_MODEL: ${AGENT_LLM_MODEL:-local-model}
+      AGENT_LLM_API_KEY: ${AGENT_LLM_API_KEY:-}
+      AGENT_LLM_RESPONSE_FORMAT_TYPE: ${AGENT_LLM_RESPONSE_FORMAT_TYPE:-}
+      AGENT_LLM_TIMEOUT_MS: ${AGENT_LLM_TIMEOUT_MS:-30000}
+      AGENT_LLM_TEMPERATURE: ${AGENT_LLM_TEMPERATURE:-0.0}
+      AGENT_LLM_MAX_TOKENS: ${AGENT_LLM_MAX_TOKENS:-2048}
+      AGENT_LLM_ALLOW_OPENROUTER: ${AGENT_LLM_ALLOW_OPENROUTER:-false}
+      AGENT_LLM_HTTP_REFERER: ${AGENT_LLM_HTTP_REFERER:-}
+      AGENT_LLM_X_TITLE: ${AGENT_LLM_X_TITLE:-}
       AGENT_SERVICE_TOKEN: ${AGENT_SERVICE_TOKEN:-bbagent-internal-step-token}
       SERVER_PORT: "8080"
     ports:
-      - "${AGENT_PORT:-8082}:8080"
+      - "127.0.0.1:${AGENT_PORT:-8082}:8080"
     healthcheck:
       test:
         [
@@ -332,16 +328,18 @@ services:
       dockerfile: Dockerfile
     command: ["python", "-m", "coordinator_app.main"]
     environment:
-      COORDINATOR_DB_URL: sqlite:////app/data/coordinator.sqlite3
+      COORDINATOR_DB_URL: ${COORDINATOR_DB_URL:-postgresql+psycopg://coordinator:coordinator_dev@app_postgres:5432/coordinator}
       COORDINATOR_KAFKA_BOOTSTRAP: kafka:9092
       COORDINATOR_KAFKA_GROUP_ID: bbagent-coordinator
       COORDINATOR_RABBITMQ_URL: amqp://${RABBITMQ_USER:-admin}:${RABBITMQ_PASSWORD:-rabbit_dev}@rabbitmq:5672//
       COORDINATOR_AGENT_URL: http://agent:8080
       COORDINATOR_AGENT_SERVICE_TOKEN: ${AGENT_SERVICE_TOKEN:-bbagent-internal-step-token}
-      COORDINATOR_LOG_LEVEL: INFO
-    volumes:
-      - coordinator_data:/app/data
+      COORDINATOR_AGENT_TIMEOUT_SECONDS: ${COORDINATOR_AGENT_TIMEOUT_SECONDS:-35}
+      COORDINATOR_MAX_RUN_PROMPT_CHARS: ${COORDINATOR_MAX_RUN_PROMPT_CHARS:-48000}
+      COORDINATOR_LOG_LEVEL: ${COORDINATOR_LOG_LEVEL:-INFO}
     depends_on:
+      app_postgres:
+        condition: service_healthy
       kafka_init:
         condition: service_completed_successfully
       rabbitmq:
@@ -360,21 +358,47 @@ services:
       dockerfile: Dockerfile
     command: ["celery", "-A", "coordinator_app.celery_app", "worker", "-Q", "ai.steps", "--loglevel=INFO", "--concurrency=2"]
     environment:
-      COORDINATOR_DB_URL: sqlite:////app/data/coordinator.sqlite3
+      COORDINATOR_DB_URL: ${COORDINATOR_DB_URL:-postgresql+psycopg://coordinator:coordinator_dev@app_postgres:5432/coordinator}
       COORDINATOR_KAFKA_BOOTSTRAP: kafka:9092
       COORDINATOR_RABBITMQ_URL: amqp://${RABBITMQ_USER:-admin}:${RABBITMQ_PASSWORD:-rabbit_dev}@rabbitmq:5672//
       COORDINATOR_AGENT_URL: http://agent:8080
       COORDINATOR_AGENT_SERVICE_TOKEN: ${AGENT_SERVICE_TOKEN:-bbagent-internal-step-token}
-      COORDINATOR_LOG_LEVEL: INFO
-    volumes:
-      - coordinator_data:/app/data
+      COORDINATOR_AGENT_TIMEOUT_SECONDS: ${COORDINATOR_AGENT_TIMEOUT_SECONDS:-35}
+      COORDINATOR_MAX_RUN_PROMPT_CHARS: ${COORDINATOR_MAX_RUN_PROMPT_CHARS:-48000}
+      COORDINATOR_LOG_LEVEL: ${COORDINATOR_LOG_LEVEL:-INFO}
     depends_on:
+      app_postgres:
+        condition: service_healthy
       rabbitmq:
         condition: service_healthy
       agent:
         condition: service_healthy
       coordinator:
         condition: service_started
+
+  voice:
+    <<: *default-restart
+    build:
+      context: ./services/voice
+      dockerfile: Dockerfile
+    environment:
+      WHISPER_MODEL: ${WHISPER_MODEL:-small}
+      WHISPER_DEVICE: ${WHISPER_DEVICE:-cpu}
+      WHISPER_COMPUTE_TYPE: ${WHISPER_COMPUTE_TYPE:-int8}
+      WHISPER_VAD_FILTER: ${WHISPER_VAD_FILTER:-true}
+      WHISPER_LANGUAGE: ${WHISPER_LANGUAGE:-}
+      VOICE_MAX_UPLOAD_BYTES: ${VOICE_MAX_UPLOAD_BYTES:-10485760}
+      WHISPER_DOWNLOAD_ROOT: /models
+    ports:
+      - "127.0.0.1:${VOICE_PORT:-8003}:8000"
+    volumes:
+      - voice_models:/models
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
 
   web:
     <<: *default-restart
@@ -384,23 +408,26 @@ services:
     environment:
       BBAGENT_KAFKA: kafka:9092
       BBAGENT_KAFKA_GROUP: bbagent-web
-      BBAGENT_DB: /app/data/web-bank.sqlite3
+      BBAGENT_DB_URL: ${BBAGENT_DB_URL:-postgresql://web:web_dev@app_postgres:5432/web}
       BBAGENT_BANK_URL: http://bank:8000
       BBAGENT_PROFILE_URL: http://profile_service:8000
+      BBAGENT_VOICE_URL: ${BBAGENT_VOICE_URL:-http://voice:8000/transcribe}
       BBAGENT_KEYCLOAK_TOKEN_URL: http://keycloak:8080/realms/${KC_REALM:-bba-profile-service-realm}/protocol/openid-connect/token
       BBAGENT_KEYCLOAK_CLIENT_ID: ${KC_CLIENT_ID:-bba-profile-service-client}
       BBAGENT_KEYCLOAK_CLIENT_SECRET: ${KC_CLIENT_SECRET:-bbagent-client-secret-dev}
       BBAGENT_GATEWAY_SECRET: ${BBAGENT_GATEWAY_SECRET:-bbagent-gateway-secret-dev}
     ports:
-      - "${WEB_PORT:-8000}:8000"
-    volumes:
-      - web_data:/app/data
+      - "127.0.0.1:${WEB_PORT:-8000}:8000"
     depends_on:
+      app_postgres:
+        condition: service_healthy
       kafka_init:
         condition: service_completed_successfully
       profile_service:
         condition: service_healthy
       bank:
+        condition: service_healthy
+      voice:
         condition: service_healthy
       coordinator:
         condition: service_started
@@ -416,11 +443,8 @@ networks:
     driver: bridge
 
 volumes:
-  kc_postgres_data:
+  app_postgres_data:
   redis_data:
   rabbitmq_data:
   kafka_data:
-  knowledge_postgres_data:
-  bank_data:
-  coordinator_data:
-  web_data:
+  voice_models:

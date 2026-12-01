@@ -32,7 +32,7 @@ def test_s1_balance_end_to_end(session_factory, settings) -> None:
         agent_calls.append(body)
         if len(agent_calls) == 1:
             assert body["observations"] == []
-            assert "cancel_draft" not in body["allowed_actions"]
+            assert "cancel_draft" in body["allowed_actions"]
             return httpx.Response(
                 200,
                 json={
@@ -530,3 +530,467 @@ def test_max_steps_limit_enforced(session_factory, settings) -> None:
         last_ui = json.loads(outbox_rows[-1].payload_json)
         assert last_ui["payload"]["state"] == "FAILED"
         assert "лимит шагов" in last_ui["payload"]["rejection"]
+
+
+def test_run_updated_emits_structured_clarify_forecast_sources_and_trace(session_factory, settings) -> None:
+    with session_factory() as session, session.begin():
+        process_incoming_event(
+            session,
+            "ui.commands",
+            make_envelope(
+                event_id="e-fc-chat",
+                event_type="ChatSubmitted",
+                run_id="run-fc",
+                trace_id="trace-fc",
+                payload={"command_id": "c-fc", "owner_id": "u1", "message": "Хватит ли денег к пятнице?"},
+            ),
+            settings,
+        )
+        process_incoming_event(
+            session,
+            "agent.events",
+            make_envelope(
+                event_id="e-fc-d1",
+                event_type="AgentDecision",
+                run_id="run-fc",
+                trace_id="trace-fc",
+                payload={
+                    "step_id": "run-fc-s1",
+                    "action": "bank_read",
+                    "arguments": {
+                        "operation": "calculate_forecast",
+                        "filters": {"currency": "BYN", "target_date": "2026-12-04"},
+                    },
+                    "evidence": [],
+                },
+            ),
+            settings,
+        )
+        process_incoming_event(
+            session,
+            "bank.events",
+            make_envelope(
+                event_id="e-fc-b1",
+                event_type="BankResult",
+                run_id="run-fc",
+                trace_id="trace-fc",
+                payload={
+                    "command_id": "cmd-run-fc-s1",
+                    "operation": "Forecast",
+                    "status": "OK",
+                    "currency": "BYN",
+                    "balance_as_of": "2026-12-03",
+                    "target_date": "2026-12-04",
+                    "starting_balance": "3000.00",
+                    "expected_inflows": "500.00",
+                    "expected_outflows": "700.00",
+                    "projected_balance": "2800.00",
+                    "assumptions": ["Ожидается аренда 700 BYN"],
+                    "data_gaps": [],
+                },
+            ),
+            settings,
+        )
+        process_incoming_event(
+            session,
+            "agent.events",
+            make_envelope(
+                event_id="e-fc-d2",
+                event_type="AgentDecision",
+                run_id="run-fc",
+                trace_id="trace-fc",
+                payload={
+                    "step_id": "run-fc-s2",
+                    "action": "answer",
+                    "arguments": {
+                        "text": "Прогноз на 2026-12-04: 2800.00 BYN.",
+                        "sources": ["obs_1_1_cmd-run-fc-s1"],
+                        "next_step": "Уточните сумму покупки при необходимости.",
+                    },
+                    "evidence": ["obs_1_1_cmd-run-fc-s1"],
+                },
+            ),
+            settings,
+        )
+
+    outbox = _drain_outbox(session_factory)
+    ui_events = [evt for topic, evt in outbox if topic == "ui.events"]
+    assert len(ui_events) == 2
+    for evt in ui_events:
+        validate_kafka_topic("ui.events", evt)
+    final_payload = ui_events[-1]["payload"]
+    assert final_payload["state"] == "COMPLETED"
+    assert final_payload["forecast"]["expected"] == "2800.00"
+    assert final_payload["forecast"]["horizon"] == "До 2026-12-04"
+    assert final_payload["forecast"]["assumptions"] == ["Ожидается аренда 700 BYN"]
+    assert final_payload["sources"][0]["id"] == "obs_1_1_cmd-run-fc-s1"
+    assert final_payload["next_step"] == "Уточните сумму покупки при необходимости."
+    assert len(final_payload["trace"]) >= 3
+
+    # Also verify clarify emits structured choices
+    with session_factory() as session, session.begin():
+        process_incoming_event(
+            session,
+            "ui.commands",
+            make_envelope(
+                event_id="e-cl-chat",
+                event_type="ChatSubmitted",
+                run_id="run-cl",
+                trace_id="trace-cl",
+                payload={"command_id": "c-cl", "owner_id": "u1", "message": "Оплати Агро"},
+            ),
+            settings,
+        )
+        process_incoming_event(
+            session,
+            "agent.events",
+            make_envelope(
+                event_id="e-cl-d1",
+                event_type="AgentDecision",
+                run_id="run-cl",
+                trace_id="trace-cl",
+                payload={
+                    "step_id": "run-cl-s1",
+                    "action": "clarify",
+                    "arguments": {
+                        "question": "Какого контрагента выбрать?",
+                        "candidate_ids": ["cp_agro_1", "cp_agro_2"],
+                        "options": ["ООО Агро-Плюс", "ООО Агро Сервис"],
+                    },
+                    "evidence": [],
+                },
+            ),
+            settings,
+        )
+    outbox_cl = _drain_outbox(session_factory)
+    cl_ui = [evt for topic, evt in outbox_cl if topic == "ui.events"][-1]
+    validate_kafka_topic("ui.events", cl_ui)
+    assert cl_ui["payload"]["choices"] == [
+        {"id": "cp_agro_1", "label": "ООО Агро-Плюс", "message": "ООО Агро-Плюс"},
+        {"id": "cp_agro_2", "label": "ООО Агро Сервис", "message": "ООО Агро Сервис"},
+    ]
+
+
+def test_textual_cancel_revokes_otp_and_is_idempotent(session_factory, settings) -> None:
+    with session_factory() as session, session.begin():
+        process_incoming_event(
+            session,
+            "ui.commands",
+            make_envelope(
+                event_id="e-tc-1",
+                event_type="ChatSubmitted",
+                run_id="run-tc",
+                trace_id="trace-tc",
+                payload={"command_id": "c-tc-1", "owner_id": "u1", "message": "Оплати 100 BYN"},
+            ),
+            settings,
+        )
+        process_incoming_event(
+            session,
+            "agent.events",
+            make_envelope(
+                event_id="e-tc-2",
+                event_type="AgentDecision",
+                run_id="run-tc",
+                trace_id="trace-tc",
+                payload={
+                    "step_id": "run-tc-s1",
+                    "action": "draft",
+                    "arguments": {
+                        "account_id": "acc_1",
+                        "counterparty_id": "cp_1",
+                        "amount": "100.00",
+                        "currency": "BYN",
+                        "purpose": "Услуги",
+                        "reserve_amount": "500.00",
+                    },
+                    "evidence": [],
+                },
+            ),
+            settings,
+        )
+        process_incoming_event(
+            session,
+            "bank.events",
+            make_envelope(
+                event_id="e-tc-3",
+                event_type="BankResult",
+                run_id="run-tc",
+                trace_id="trace-tc",
+                payload={
+                    "command_id": "cmd-run-tc-s1",
+                    "operation": "CreateDraft",
+                    "status": "AWAITING_CONFIRMATION",
+                    "payment_id": "pay-tc-1",
+                    "document_id": 20095,
+                    "draft_version": 1,
+                    "min_balance": "500.00",
+                },
+            ),
+            settings,
+        )
+        # User approves (OTP) first
+        process_incoming_event(
+            session,
+            "ui.commands",
+            make_envelope(
+                event_id="e-tc-4",
+                event_type="PaymentApproved",
+                run_id="run-tc",
+                trace_id="trace-tc",
+                payload={
+                    "command_id": "c-tc-4",
+                    "payment_id": "pay-tc-1",
+                    "draft_version": 1,
+                    "decision_id": "dec-1",
+                },
+            ),
+            settings,
+        )
+        # Textual cancel "Отмени" arrives
+        process_incoming_event(
+            session,
+            "ui.commands",
+            make_envelope(
+                event_id="e-tc-5",
+                event_type="ChatSubmitted",
+                run_id="run-tc",
+                trace_id="trace-tc",
+                payload={"command_id": "c-tc-5", "owner_id": "u1", "message": "Отмени"},
+            ),
+            settings,
+        )
+        run = session.get(RunRecord, "run-tc")
+        assert run is not None
+        assert run.payment_approved_json is None
+        card = json.loads(run.payment_card_json or "{}")
+        assert card["min_balance"] == "500.00"
+        assert card["document_id"] == "20095"
+
+    outbox = _drain_outbox(session_factory)
+    create_cmds = [evt for topic, evt in outbox if topic == "bank.commands" and evt["type"] == "CreateDraft"]
+    assert create_cmds[0]["payload"]["arguments"]["min_balance"] == "500.00"
+    validate_kafka_topic("bank.commands", create_cmds[0])
+    cancel_cmds = [evt for topic, evt in outbox if topic == "bank.commands" and evt["type"] == "CancelDraft"]
+    assert len(cancel_cmds) == 1
+    validate_kafka_topic("bank.commands", cancel_cmds[0])
+
+    with session_factory() as session, session.begin():
+        process_incoming_event(
+            session,
+            "bank.events",
+            make_envelope(
+                event_id="e-tc-6",
+                event_type="BankResult",
+                run_id="run-tc",
+                trace_id="trace-tc",
+                payload={
+                    "command_id": cancel_cmds[0]["payload"]["command_id"],
+                    "operation": "CancelDraft",
+                    "status": "CANCELLED",
+                    "payment_id": "pay-tc-1",
+                    "draft_version": 1,
+                },
+            ),
+            settings,
+        )
+        # Repeated textual cancel on terminal CANCELLED must be idempotent
+        process_incoming_event(
+            session,
+            "ui.commands",
+            make_envelope(
+                event_id="e-tc-7",
+                event_type="ChatSubmitted",
+                run_id="run-tc",
+                trace_id="trace-tc",
+                payload={"command_id": "c-tc-7", "owner_id": "u1", "message": "Отмени"},
+            ),
+            settings,
+        )
+        run = session.get(RunRecord, "run-tc")
+        assert run is not None and run.state == "CANCELLED"
+
+    outbox2 = _drain_outbox(session_factory)
+    assert [evt for topic, evt in outbox2 if topic == "bank.commands"] == []
+    ui2 = [evt for topic, evt in outbox2 if topic == "ui.events"]
+    assert ui2[-1]["payload"]["state"] == "CANCELLED"
+    validate_kafka_topic("ui.events", ui2[-1])
+
+    # Also verify continuation_id cancel on a new run_id and repeated continuation_id cancel
+    with session_factory() as session, session.begin():
+        process_incoming_event(
+            session,
+            "ui.commands",
+            make_envelope(
+                event_id="e-tc-cont-1",
+                event_type="ChatSubmitted",
+                run_id="run-tc-draft2",
+                trace_id="trace-tc-2",
+                payload={"command_id": "c-tc-d2", "owner_id": "u1", "message": "Оплати 50 BYN"},
+            ),
+            settings,
+        )
+        process_incoming_event(
+            session,
+            "agent.events",
+            make_envelope(
+                event_id="e-tc-cont-2",
+                event_type="AgentDecision",
+                run_id="run-tc-draft2",
+                trace_id="trace-tc-2",
+                payload={
+                    "step_id": "run-tc-draft2-s1",
+                    "action": "draft",
+                    "arguments": {
+                        "account_id": "acc_1",
+                        "counterparty_id": "cp_1",
+                        "amount": "50.00",
+                        "currency": "BYN",
+                        "purpose": "Услуги",
+                    },
+                    "evidence": [],
+                },
+            ),
+            settings,
+        )
+        process_incoming_event(
+            session,
+            "bank.events",
+            make_envelope(
+                event_id="e-tc-cont-3",
+                event_type="BankResult",
+                run_id="run-tc-draft2",
+                trace_id="trace-tc-2",
+                payload={
+                    "command_id": "cmd-run-tc-draft2-s1",
+                    "operation": "CreateDraft",
+                    "status": "AWAITING_CONFIRMATION",
+                    "payment_id": "pay-tc-2",
+                    "document_id": 20096,
+                    "draft_version": 1,
+                },
+            ),
+            settings,
+        )
+        process_incoming_event(
+            session,
+            "ui.commands",
+            make_envelope(
+                event_id="e-tc-cont-4",
+                event_type="ChatSubmitted",
+                run_id="run-tc-cancel-cont",
+                trace_id="trace-tc-2b",
+                payload={
+                    "command_id": "c-tc-cont-4",
+                    "owner_id": "u1",
+                    "message": "Отмени",
+                    "continuation_id": "run-tc-draft2",
+                },
+            ),
+            settings,
+        )
+    outbox_c1 = _drain_outbox(session_factory)
+    cancel_cont_cmds = [evt for topic, evt in outbox_c1 if topic == "bank.commands" and evt["type"] == "CancelDraft"]
+    assert len(cancel_cont_cmds) == 1
+    with session_factory() as session, session.begin():
+        process_incoming_event(
+            session,
+            "bank.events",
+            make_envelope(
+                event_id="e-tc-cont-5",
+                event_type="BankResult",
+                run_id="run-tc-cancel-cont",
+                trace_id="trace-tc-2b",
+                payload={
+                    "command_id": cancel_cont_cmds[0]["payload"]["command_id"],
+                    "operation": "CancelDraft",
+                    "status": "CANCELLED",
+                    "payment_id": "pay-tc-2",
+                    "draft_version": 1,
+                },
+            ),
+            settings,
+        )
+        # Repeated cancel referencing the original draft run_id via continuation_id
+        process_incoming_event(
+            session,
+            "ui.commands",
+            make_envelope(
+                event_id="e-tc-cont-6",
+                event_type="ChatSubmitted",
+                run_id="run-tc-cancel-repeat",
+                trace_id="trace-tc-2c",
+                payload={
+                    "command_id": "c-tc-cont-6",
+                    "owner_id": "u1",
+                    "message": "Отмени",
+                    "continuation_id": "run-tc-draft2",
+                },
+            ),
+            settings,
+        )
+        assert session.get(RunRecord, "run-tc-draft2").state == "CANCELLED"
+        assert session.get(RunRecord, "run-tc-cancel-repeat").state == "CANCELLED"
+    outbox_c2 = _drain_outbox(session_factory)
+    assert [evt for topic, evt in outbox_c2 if topic == "bank.commands"] == []
+    ui_c2 = [evt for topic, evt in outbox_c2 if topic == "ui.events"]
+    assert ui_c2[-1]["payload"]["state"] == "CANCELLED"
+    validate_kafka_topic("ui.events", ui_c2[-1])
+
+
+def test_bank_error_surfaces_trace_id_and_next_step(session_factory, settings) -> None:
+    with session_factory() as session, session.begin():
+        process_incoming_event(
+            session,
+            "ui.commands",
+            make_envelope(
+                event_id="e-err-1",
+                event_type="ChatSubmitted",
+                run_id="run-err",
+                trace_id="trace-err-503",
+                payload={"command_id": "c-err-1", "owner_id": "u1", "message": "Баланс"},
+            ),
+            settings,
+        )
+        process_incoming_event(
+            session,
+            "agent.events",
+            make_envelope(
+                event_id="e-err-2",
+                event_type="AgentDecision",
+                run_id="run-err",
+                trace_id="trace-err-503",
+                payload={
+                    "step_id": "run-err-s1",
+                    "action": "bank_read",
+                    "arguments": {"operation": "get_balance", "filters": {}},
+                    "evidence": [],
+                },
+            ),
+            settings,
+        )
+        process_incoming_event(
+            session,
+            "bank.events",
+            make_envelope(
+                event_id="e-err-3",
+                event_type="BankResult",
+                run_id="run-err",
+                trace_id="trace-err-503",
+                payload={
+                    "command_id": "cmd-run-err-s1",
+                    "operation": "Balance",
+                    "status": "ERROR",
+                    "error_code": "HTTP_503",
+                    "reason": "Банк временно недоступен (503)",
+                    "next_step": "Повторите запрос через минуту.",
+                },
+            ),
+            settings,
+        )
+    outbox = _drain_outbox(session_factory)
+    ui_err = [evt for topic, evt in outbox if topic == "ui.events"][-1]
+    validate_kafka_topic("ui.events", ui_err)
+    assert ui_err["payload"]["state"] == "FAILED"
+    assert "trace-err-503" in ui_err["payload"]["rejection"]
+    assert ui_err["payload"]["next_step"] == "Повторите запрос через минуту."

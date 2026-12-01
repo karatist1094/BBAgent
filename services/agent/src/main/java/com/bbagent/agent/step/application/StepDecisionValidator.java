@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 public final class StepDecisionValidator {
 
@@ -37,6 +38,10 @@ public final class StepDecisionValidator {
     }
 
     StepResponse validate(StepRequest request, LlmRawOutput output) {
+        return validate(request, output, UnaryOperator.identity());
+    }
+
+    StepResponse validate(StepRequest request, LlmRawOutput output, UnaryOperator<StepResponse> restore) {
         StepResponse decision;
         try {
             decision = responseReader.readValue(output.content());
@@ -47,9 +52,11 @@ public final class StepDecisionValidator {
         require(request.getStepId().equals(decision.getStepId()), "step_id", "step_id_mismatch");
         require(request.isActionAllowed(decision.getAction()), "action", "disallowed_action");
         require(request.observationIds().containsAll(decision.getEvidence()), "evidence", "unknown_evidence_id");
+        StepResponse resolved = restore.apply(decision);
+        require(resolved == decision || validator.validate(resolved).isEmpty(), "response", "invalid_decision_fields");
 
         List<Observation> observations = request.getObservations();
-        switch (decision.getArguments()) {
+        switch (resolved.getArguments()) {
             case BankReadArguments arguments -> validateRead(arguments, observations);
             case ClarifyArguments arguments -> validateCandidates(arguments, observations, decision.getEvidence());
             case DraftArguments arguments -> validateDraft(arguments, observations);
@@ -57,7 +64,7 @@ public final class StepDecisionValidator {
             case AnswerArguments arguments -> validateSources(arguments, observations);
             default -> { }
         }
-        return decision;
+        return resolved;
     }
 
     private void validateRead(BankReadArguments arguments, List<Observation> observations) {
@@ -111,26 +118,50 @@ public final class StepDecisionValidator {
         require(!paymentDocumentObserved || arguments.getSourceDocumentId() != null,
                 "arguments.source_document_id", "missing_document_reference");
         if (arguments.getSourceDocumentId() != null) {
-            require(observations.stream().map(Observation::getDocument).filter(Objects::nonNull).anyMatch(document ->
-                    arguments.getSourceDocumentId().equals(document.get("document_id"))
-                            && arguments.getAccountId().equals(document.get("account_id"))
-                            && arguments.getCounterpartyId().equals(document.get("counterparty_id"))
-                            && arguments.getAmount().equals(document.get("amount"))
-                            && arguments.getCurrency().equals(document.get("currency"))
-                            && arguments.getPurpose().equals(document.get("purpose"))),
+            boolean matchesDocument = observations.stream()
+                    .map(Observation::getDocument)
+                    .filter(Objects::nonNull)
+                    .anyMatch(doc -> matchesRequisites(arguments, doc, "document_id"));
+            boolean matchesTransaction = observations.stream()
+                    .map(Observation::getTransactions)
+                    .filter(Objects::nonNull)
+                    .flatMap(List::stream)
+                    .anyMatch(tx -> matchesRequisites(arguments, tx, "document_id"));
+            require(matchesDocument || matchesTransaction,
                     "arguments.source_document_id", "document_requisites_mismatch");
             return;
         }
         require(observations.stream().anyMatch(observation ->
                 matchesField(observation.getAdditionalFields(), "account_id", arguments.getAccountId())
                         || matchesField(observation.getBalance(), "account_id", arguments.getAccountId())
-                        || matchingEntry(observation.getAccounts(), "account_id", arguments.getAccountId())),
+                        || matchingEntry(observation.getAccounts(), "account_id", arguments.getAccountId())
+                        || matchingEntry(observation.getTransactions(), "account_id", arguments.getAccountId())),
                 "arguments.account_id", "unknown_account_id");
         require(observations.stream().anyMatch(observation ->
                 matchesField(observation.getAdditionalFields(), "counterparty_id", arguments.getCounterpartyId())
+                        || matchingEntry(observation.getTransactions(), "counterparty_id", arguments.getCounterpartyId())
                         || observation.candidatesOrEmpty().stream().map(Candidate::getId)
                         .anyMatch(arguments.getCounterpartyId()::equals)),
                 "arguments.counterparty_id", "unknown_counterparty_id");
+    }
+
+    private boolean matchesRequisites(DraftArguments arguments, Map<String, Object> source, String docIdKey) {
+        return arguments.getSourceDocumentId().equals(stringValue(source.get(docIdKey)))
+                && arguments.getAccountId().equals(source.get("account_id"))
+                && arguments.getCounterpartyId().equals(source.get("counterparty_id"))
+                && arguments.getAmount().equals(source.get("amount"))
+                && arguments.getCurrency().equals(source.get("currency"))
+                && arguments.getPurpose().equals(source.get("purpose"));
+    }
+
+    private String stringValue(Object raw) {
+        if (raw instanceof String str) {
+            return str;
+        }
+        if (raw instanceof Number num) {
+            return num.toString();
+        }
+        return null;
     }
 
     private void validateRule(SearchRulesArguments arguments, List<Observation> observations) {
@@ -172,6 +203,14 @@ public final class StepDecisionValidator {
             if (observation.getRules() != null) {
                 for (Map<String, Object> rule : observation.getRules()) {
                     addString(sources, rule, "rule_id");
+                }
+            }
+            if (observation.getTransactions() != null) {
+                for (Map<String, Object> tx : observation.getTransactions()) {
+                    addString(sources, tx, "document_id");
+                    addString(sources, tx, "transaction_id");
+                    addString(sources, tx, "account_id");
+                    addString(sources, tx, "counterparty_id");
                 }
             }
         }

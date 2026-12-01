@@ -17,7 +17,7 @@ def test_examples_validate_against_their_iso_schemas():
     assert len(list((ROOT / "examples").glob("*.xml"))) == 4
 
 
-def test_projection_survives_restart_deduplicates_and_whitelists_facts(tmp_path):
+def test_projection_survives_restart_deduplicates_and_whitelists_facts(projection_db_url):
     examples = ROOT / "examples"
     event = json.loads(
         (examples / "bank-result-settled.json").read_text(encoding="utf-8")
@@ -27,7 +27,7 @@ def test_projection_survives_restart_deduplicates_and_whitelists_facts(tmp_path)
     )
     event["payload"]["otp"] = "654321"
     event["payload"]["raw_xml"] = "<secret/>"
-    path = tmp_path / "coordinator.sqlite3"
+    path = projection_db_url
     projection = Projection(path)
     assert projection.save(event)
     assert not projection.save(event)

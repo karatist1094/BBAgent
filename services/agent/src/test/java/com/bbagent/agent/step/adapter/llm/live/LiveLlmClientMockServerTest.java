@@ -47,6 +47,29 @@ class LiveLlmClientMockServerTest {
     private final ObjectMapper objectMapper = JsonMapper.builder().findAndAddModules().build();
 
     @Test
+    void requestsStructuredOutputForCurrentStepAndAllowedActions() {
+        LiveLlmProperties properties = contourProperties();
+        properties.setResponseFormatType("json_schema");
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        LlmPrompt prompt = LlmPrompt.of("system", "context",
+                LlmPromptMetadata.of("run", "current-step", "trace", List.of("bank_read")));
+
+        server.expect(requestTo("https://llm.contour.local:8443/v1/chat/completions"))
+                .andExpect(jsonPath("$.response_format.type").value("json_schema"))
+                .andExpect(jsonPath("$.response_format.json_schema.schema.anyOf.length()").value(1))
+                .andExpect(jsonPath("$.response_format.json_schema.schema.anyOf[0].properties.step_id.const")
+                        .value("current-step"))
+                .andExpect(jsonPath("$.response_format.json_schema.schema.anyOf[0].properties.action.const")
+                        .value("bank_read"))
+                .andRespond(withSuccess("""
+                        {"choices":[{"message":{"content":"{}"},"finish_reason":"stop"}]}
+                        """, MediaType.APPLICATION_JSON));
+        new LiveLlmClient(properties, builder, objectMapper).generate(prompt);
+        server.verify();
+    }
+
+    @Test
     void sendsOpenAiCompatibleRequestToAllowedContourHostAndMapsResponse() {
         LiveLlmProperties properties = contourProperties();
         properties.setResponseFormatType("json_object");

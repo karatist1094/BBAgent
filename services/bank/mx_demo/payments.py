@@ -55,17 +55,17 @@ def validate_draft(db, actor: Actor, data: PaymentData) -> None:
 
 def summarize(db, row) -> dict:
     event = db.execute(
-        "SELECT envelope FROM payment_events WHERE payment_id = ? AND state_version = ?",
+        "SELECT envelope FROM payment_events WHERE payment_id = %s AND state_version = %s",
         (row["payment_id"], row["state_version"]),
     ).fetchone()
     data = payment_data(row)
     mx_versions = db.execute(
-        "SELECT version FROM mx_messages WHERE payment_id = ? ORDER BY created_at, version LIMIT 4",
+        "SELECT version FROM mx_messages WHERE payment_id = %s ORDER BY created_at, version LIMIT 4",
         (row["payment_id"],),
     ).fetchall()
     bookings = db.execute(
         """SELECT entry_type, amount_minor, booked_at FROM ledger
-           WHERE payment_id = ? ORDER BY booked_at, entry_type LIMIT 4""",
+           WHERE payment_id = %s ORDER BY booked_at, entry_type LIMIT 4""",
         (row["payment_id"],),
     ).fetchall()
     return {
@@ -99,7 +99,7 @@ class Payments:
     def _repeat(self, db, actor: Actor, operation: str, key: str, fingerprint: bytes):
         row = db.execute(
             """SELECT fingerprint, payment_id FROM idempotency
-               WHERE client_id = ? AND actor_id = ? AND operation = ? AND request_key = ?""",
+               WHERE client_id = %s AND actor_id = %s AND operation = %s AND request_key = %s""",
             (actor.client_id, actor.user_id, operation, key),
         ).fetchone()
         if row is None:
@@ -123,7 +123,7 @@ class Payments:
     ) -> None:
         db.execute(
             """INSERT INTO idempotency(client_id, actor_id, operation, request_key, fingerprint, payment_id)
-               VALUES (?, ?, ?, ?, ?, ?)""",
+               VALUES (%s, %s, %s, %s, %s, %s)""",
             (actor.client_id, actor.user_id, operation, key, fingerprint, payment_id),
         )
 
@@ -168,7 +168,7 @@ class Payments:
             db.execute(
                 """INSERT INTO payments(payment_id, trace_id, client_id, created_by, recipient_id, data,
                        document_date, source_document_id, status)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                 (
                     payment_id,
                     trace_id,
@@ -196,11 +196,11 @@ class Payments:
             )
             validate_draft(db, actor, data)
             db.execute(
-                """UPDATE payments SET recipient_id = ?, data = ?, draft_version = draft_version + 1
-                   WHERE payment_id = ?""",
+                """UPDATE payments SET recipient_id = %s, data = %s, draft_version = draft_version + 1
+                   WHERE payment_id = %s""",
                 (recipient_id, encode(asdict(data)), payment_id),
             )
-            db.execute("DELETE FROM challenges WHERE payment_id = ?", (payment_id,))
+            db.execute("DELETE FROM challenges WHERE payment_id = %s", (payment_id,))
             transition(db, payment, Status.DRAFT, utc_text(datetime.now(UTC)))
             return summarize(db, owned_payment(db, actor, payment_id))
 
@@ -208,7 +208,7 @@ class Payments:
         with self.storage.transaction(write=True) as db:
             payment = owned_payment(db, actor, payment_id)
             require_draft(payment, version)
-            db.execute("DELETE FROM challenges WHERE payment_id = ?", (payment_id,))
+            db.execute("DELETE FROM challenges WHERE payment_id = %s", (payment_id,))
             transition(db, payment, Status.CANCELLED, utc_text(datetime.now(UTC)))
             return summarize(db, owned_payment(db, actor, payment_id))
 
@@ -221,7 +221,7 @@ class Payments:
             require_draft(payment, version)
             validate_draft(db, actor, payment_data(payment))
             active = db.execute(
-                "SELECT expires_at FROM challenges WHERE payment_id = ?", (payment_id,)
+                "SELECT expires_at FROM challenges WHERE payment_id = %s", (payment_id,)
             ).fetchone()
             now = datetime.now(UTC)
             if (
@@ -237,7 +237,7 @@ class Payments:
             expires = now + timedelta(minutes=2)
             db.execute(
                 """INSERT INTO challenges(payment_id, actor_id, draft_version, digest, proof, expires_at)
-                   VALUES (?, ?, ?, ?, ?, ?)
+                   VALUES (%s, %s, %s, %s, %s, %s)
                    ON CONFLICT(payment_id) DO UPDATE SET actor_id = excluded.actor_id,
                        draft_version = excluded.draft_version, digest = excluded.digest, proof = excluded.proof,
                        expires_at = excluded.expires_at, attempts = 0""",
@@ -264,7 +264,7 @@ class Payments:
             payment = owned_payment(db, actor, payment_id)
             require_draft(payment, version)
             challenge = db.execute(
-                """SELECT * FROM challenges WHERE payment_id = ? AND actor_id = ? AND draft_version = ?""",
+                """SELECT * FROM challenges WHERE payment_id = %s AND actor_id = %s AND draft_version = %s""",
                 (payment_id, actor.user_id, version),
             ).fetchone()
             now = datetime.now(UTC)
@@ -285,7 +285,7 @@ class Payments:
                 self._proof([payment_id, version, actor.user_id, code]),
             ):
                 db.execute(
-                    "UPDATE challenges SET attempts = attempts + 1 WHERE payment_id = ?",
+                    "UPDATE challenges SET attempts = attempts + 1 WHERE payment_id = %s",
                     (payment_id,),
                 )
             else:
@@ -305,10 +305,10 @@ class Payments:
             self.workflow.codec.initiation(data, payment_id, at),
         )
         db.execute(
-            "UPDATE payments SET signed_at = ?, signed_by = ?, signed_digest = ? WHERE payment_id = ?",
+            "UPDATE payments SET signed_at = %s, signed_by = %s, signed_digest = %s WHERE payment_id = %s",
             (at, actor.user_id, digest, payment_id),
         )
-        db.execute("DELETE FROM challenges WHERE payment_id = ?", (payment_id,))
+        db.execute("DELETE FROM challenges WHERE payment_id = %s", (payment_id,))
         transition(db, payment, Status.SIGNED, at)
         self.workflow.enqueue(db, payment_id, "ABS_VALIDATE", now)
         self._remember(db, actor, "sign", key, fingerprint, payment_id)
@@ -333,7 +333,7 @@ class Payments:
                 )
             now = datetime.now(UTC)
             prior = db.execute(
-                "SELECT payment_id FROM review_actions WHERE payment_id = ?",
+                "SELECT payment_id FROM review_actions WHERE payment_id = %s",
                 (payment_id,),
             ).fetchone()
             if prior is not None:
@@ -344,7 +344,7 @@ class Payments:
                 )
             db.execute(
                 """INSERT INTO review_actions(payment_id, actor_id, decision, evidence_type, reference, reviewed_at)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
+                   VALUES (%s, %s, %s, %s, %s, %s)""",
                 (
                     payment_id,
                     actor.user_id,
@@ -374,8 +374,8 @@ class Payments:
     def list_payments(self, actor: Actor, before: int, limit: int) -> list[dict]:
         with self.storage.transaction() as db:
             rows = db.execute(
-                """SELECT * FROM payments WHERE client_id = ? AND document_id < ?
-                   ORDER BY document_id DESC LIMIT ?""",
+                """SELECT * FROM payments WHERE client_id = %s AND document_id < %s
+                   ORDER BY document_id DESC LIMIT %s""",
                 (actor.client_id, before, limit),
             ).fetchall()
             return [summarize(db, row) for row in rows]
@@ -383,7 +383,7 @@ class Payments:
     def by_document(self, actor: Actor, document_id: int) -> dict:
         with self.storage.transaction() as db:
             row = db.execute(
-                "SELECT * FROM payments WHERE client_id = ? AND document_id = ?",
+                "SELECT * FROM payments WHERE client_id = %s AND document_id = %s",
                 (actor.client_id, document_id),
             ).fetchone()
             if row is None:
@@ -393,12 +393,12 @@ class Payments:
     def inputs(self, actor: Actor) -> dict:
         with self.storage.transaction() as db:
             accounts = db.execute(
-                "SELECT owner, iban, bic, balance_minor FROM accounts WHERE client_id = ? ORDER BY iban LIMIT 100",
+                "SELECT owner, iban, bic, balance_minor FROM accounts WHERE client_id = %s ORDER BY iban LIMIT 100",
                 (actor.client_id,),
             ).fetchall()
             recipients = db.execute(
                 """SELECT c.id, a.owner, a.iban, a.bic FROM counterparties c JOIN accounts a ON a.iban = c.iban
-                   WHERE c.client_id = ? ORDER BY c.id LIMIT 100""",
+                   WHERE c.client_id = %s ORDER BY c.id LIMIT 100""",
                 (actor.client_id,),
             ).fetchall()
         return {
@@ -433,7 +433,7 @@ class Payments:
         with self.storage.transaction() as db:
             owned_payment(db, actor, payment_id)
             result = db.execute(
-                "SELECT xml FROM mx_messages WHERE payment_id = ? AND version = ?",
+                "SELECT xml FROM mx_messages WHERE payment_id = %s AND version = %s",
                 (payment_id, version),
             ).fetchone()
             if result is None:

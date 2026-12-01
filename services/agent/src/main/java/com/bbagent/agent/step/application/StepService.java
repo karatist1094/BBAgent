@@ -1,19 +1,54 @@
 package com.bbagent.agent.step.application;
 
+import com.bbagent.agent.step.application.context.PiiTokenizer;
 import com.bbagent.agent.step.application.context.PromptContextBuilder;
+import com.bbagent.agent.step.contract.ActionType;
+import com.bbagent.agent.step.contract.ClarifyArguments;
 import com.bbagent.agent.step.contract.StepRequest;
 import com.bbagent.agent.step.contract.StepResponse;
 import com.bbagent.agent.step.application.port.LlmClient;
 import lombok.RequiredArgsConstructor;
 
+import java.util.List;
+import java.util.regex.Pattern;
+
 @RequiredArgsConstructor
 public class StepService {
+
+    private static final Pattern PAYMENT_INTENT = Pattern.compile(
+            "(?iuU)\\b(?:оплат\\p{L}*|заплат\\p{L}*|перев\\p{L}*|плат[её]ж\\p{L}*|pay|transfer)\\b");
+    private static final Pattern NEGATIVE_AMOUNT = Pattern.compile(
+            "(?iuU)(?<![\\p{L}\\d])(?:[-−–—]|минус\\h+)\\h*\\d+(?:\\h\\d{3})*(?:[.,]\\d+)?"
+                    + "\\h*(?:BYN|USD|EUR|RUB|руб\\p{L}*|бел\\p{L}*\\h+руб\\p{L}*)\\b");
 
     private final PromptContextBuilder prompts;
     private final LlmClient llm;
     private final StepDecisionValidator decisions;
+    private final PiiTokenizer piiTokenizer;
+
+    public StepService(PromptContextBuilder prompts, LlmClient llm, StepDecisionValidator decisions) {
+        this(prompts, llm, decisions, new PiiTokenizer());
+    }
 
     public StepResponse decide(StepRequest request) {
-        return decisions.validate(request, llm.generate(prompts.build(request)));
+        if (prompts.isPiiTokenizationEnabled()
+                && request.getAllowedActions().contains(ActionType.CLARIFY.getValue())
+                && PAYMENT_INTENT.matcher(request.getMessage()).find()
+                && NEGATIVE_AMOUNT.matcher(request.getMessage()).find()) {
+            return StepResponse.builder()
+                    .stepId(request.getStepId())
+                    .action(ActionType.CLARIFY)
+                    .arguments(ClarifyArguments.builder()
+                            .question("Сумма платежа должна быть больше нуля. Укажите корректную сумму.")
+                            .build())
+                    .evidence(List.of())
+                    .build();
+        }
+        if (!prompts.isPiiTokenizationEnabled()) {
+            return decisions.validate(request, llm.generate(prompts.build(request)));
+        }
+        PromptContextBuilder.TokenizedPrompt tokenized = prompts.buildTokenized(request);
+        return decisions.validate(request, llm.generate(tokenized.prompt()),
+                decision -> piiTokenizer.detokenize(decision, tokenized.tokenMap()));
     }
 }

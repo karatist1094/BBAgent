@@ -5,7 +5,6 @@ import json
 import logging
 import os
 import re
-import sqlite3
 import threading
 from contextlib import asynccontextmanager, suppress
 from datetime import date
@@ -15,6 +14,7 @@ from typing import Annotated
 from uuid import UUID, uuid4
 
 import grpc
+import psycopg
 from fastapi import APIRouter, Depends, FastAPI, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -28,7 +28,11 @@ from starlette.routing import BaseRoute, Match
 
 from app.errors import BankError, error_response
 from app.kafka_worker import run_kafka_worker
-from app.profile_grpc.client import ProfileGrpcClient, ProfileIdentityClient, map_grpc_error
+from app.profile_grpc.client import (
+    ProfileGrpcClient,
+    ProfileIdentityClient,
+    map_grpc_error,
+)
 from app.schemas import (
     ClockInput,
     CreateDocumentInput,
@@ -48,7 +52,7 @@ from app.security import (
     require_bank_user,
     resolve_bank_user,
 )
-from app.store import BankStore
+from app.store import BankStore, fault_injection_enabled, mask_pii, mask_pii_text
 
 api = APIRouter(
     prefix="/api/v1",
@@ -425,29 +429,50 @@ def get_clock(request: Request) -> dict:
     return {"today": _store(request).today()}
 
 
+def _require_scenario_controls() -> None:
+    if os.getenv("BANK_ALLOW_SCENARIO_RESET", "false").strip().lower() not in {"1", "true", "yes", "on"}:
+        raise BankError(403, "SCENARIO_CONTROL_DISABLED", "Изменение сценария банка отключено.")
+
+
 @admin.post("/clock", summary="Set simulator date")
 def set_clock(body: ClockInput, request: Request) -> dict:
+    _require_scenario_controls()
     return _store(request).set_today(body.today)
+
 
 
 @admin.post("/faults", summary="Inject one or more simulated HTTP failures")
 def inject_fault(body: FaultInput, request: Request) -> dict:
+    if not fault_injection_enabled():
+        raise BankError(
+            403,
+            "FAULT_INJECTION_DISABLED",
+            "Инъекция сбоев отключена (BANK_ALLOW_FAULT_INJECTION=false)",
+        )
     return _store(request).inject_fault(body.operation, body.statusCode, body.count, body.message)
 
 
 @admin.delete("/faults", summary="Clear all injected failures")
 def clear_faults(request: Request) -> dict:
+    if not fault_injection_enabled():
+        raise BankError(
+            403,
+            "FAULT_INJECTION_DISABLED",
+            "Инъекция сбоев отключена (BANK_ALLOW_FAULT_INJECTION=false)",
+        )
     _store(request).clear_faults()
     return {"cleared": True}
 
 
 @admin.post("/reset", summary="Reset deterministic archive fixtures")
 def reset_bank(body: ResetInput, request: Request) -> dict:
+    _require_scenario_controls()
     return _store(request).reset(body.scenario)
 
 
 @admin.post("/scenarios/{scenario}", summary="Load a reproducible demo balance scenario")
 def load_scenario(scenario: str, request: Request) -> dict:
+    _require_scenario_controls()
     return _store(request).reset(scenario)
 
 
@@ -523,12 +548,14 @@ def get_outbox(request: Request, limit: int = Query(default=100, ge=1, le=500)) 
 def _log_safe_error(request: Request, exc: Exception) -> None:
     error_logger.error(
         json.dumps(
-            {
-                "event": "handled_error",
-                "request_id": _request_id(request),
-                "path": IBAN_IN_PATH.sub("BY…", request.url.path),
-                "error_type": type(exc).__name__,
-            },
+            mask_pii(
+                {
+                    "event": "handled_error",
+                    "request_id": _request_id(request),
+                    "path": mask_pii_text(IBAN_IN_PATH.sub("BY…", request.url.path)),
+                    "error_type": type(exc).__name__,
+                }
+            ),
             ensure_ascii=False,
             separators=(",", ":"),
         )
@@ -681,16 +708,18 @@ def create_app(
         bank_user = getattr(request.state, "bank_user", None)
         access_logger.info(
             json.dumps(
-                {
-                    "event": "http_request",
-                    "request_id": request_id,
-                    "method": request.method,
-                    "path": IBAN_IN_PATH.sub("BY…", request.url.path),
-                    "status_code": response.status_code,
-                    "duration_ms": round((perf_counter() - started) * 1000, 2),
-                    "profile_user_id": getattr(bank_user, "user_id", None),
-                    "bank_client_id": getattr(bank_user, "bank_client_id", None),
-                },
+                mask_pii(
+                    {
+                        "event": "http_request",
+                        "request_id": request_id,
+                        "method": request.method,
+                        "path": mask_pii_text(IBAN_IN_PATH.sub("BY…", request.url.path)),
+                        "status_code": response.status_code,
+                        "duration_ms": round((perf_counter() - started) * 1000, 2),
+                        "profile_user_id": getattr(bank_user, "user_id", None),
+                        "bank_client_id": getattr(bank_user, "bank_client_id", None),
+                    }
+                ),
                 ensure_ascii=False,
                 separators=(",", ":"),
             )
@@ -749,8 +778,8 @@ def create_app(
             request, BankError(400, "INVALID_JSON", "Некорректный формат JSON")
         )
 
-    @app.exception_handler(sqlite3.Error)
-    def handle_sqlite_error(request: Request, exc: sqlite3.Error) -> JSONResponse:
+    @app.exception_handler(psycopg.Error)
+    def handle_database_error(request: Request, exc: psycopg.Error) -> JSONResponse:
         _log_safe_error(request, exc)
         return error_response(
             request, BankError(503, "DATABASE_ERROR", "Временная ошибка хранилища банка")

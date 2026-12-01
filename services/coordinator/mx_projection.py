@@ -2,10 +2,9 @@ import asyncio
 import json
 import logging
 import os
-import sqlite3
-from contextlib import closing
-from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
+
+import psycopg
 
 logger = logging.getLogger(__name__)
 RUN_STATE = {
@@ -98,27 +97,38 @@ def status_update(event: dict) -> dict | None:
     }
 
 
+def _normalize_pg_dsn(db_url: str) -> str:
+    stripped = db_url.strip()
+    if not stripped or stripped.lower().startswith("sqlite"):
+        raise ValueError("SQLite is not supported in MX projection; use a PostgreSQL DSN")
+    if stripped.startswith("postgresql+psycopg://"):
+        return stripped.replace("postgresql+psycopg://", "postgresql://", 1)
+    return stripped
+
+
 class Projection:
-    def __init__(self, path: Path):
-        self.path = path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with closing(sqlite3.connect(path, timeout=5)) as db, db:
-            db.executescript(
-                """PRAGMA journal_mode = WAL;
-                   CREATE TABLE IF NOT EXISTS payment_runs(
+    def __init__(self, db_url: str):
+        self.db_url = _normalize_pg_dsn(db_url)
+        with psycopg.connect(self.db_url) as db:
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS payment_runs(
                        run_id TEXT NOT NULL,
                        payment_id TEXT NOT NULL,
                        version INTEGER NOT NULL,
                        latest_update TEXT NOT NULL,
                        PRIMARY KEY(run_id, payment_id)
-                   );
-                   CREATE TABLE IF NOT EXISTS updates_outbox(
-                       event_id TEXT PRIMARY KEY,
+                   )"""
+            )
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS updates_outbox(
+                       id BIGSERIAL PRIMARY KEY,
+                       event_id TEXT UNIQUE NOT NULL,
                        run_id TEXT NOT NULL,
                        envelope TEXT NOT NULL,
                        published INTEGER NOT NULL DEFAULT 0
-                   );"""
+                   )"""
             )
+            db.commit()
 
     def save(self, event: dict) -> bool:
         update = status_update(event)
@@ -130,33 +140,37 @@ class Projection:
         envelope = json.dumps(
             update, ensure_ascii=False, separators=(",", ":"), allow_nan=False
         )
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+        with psycopg.connect(self.db_url) as db:
             applied = db.execute(
-                """INSERT INTO payment_runs(run_id, payment_id, version, latest_update) VALUES (?, ?, ?, ?)
+                """INSERT INTO payment_runs(run_id, payment_id, version, latest_update) VALUES (%s, %s, %s, %s)
                    ON CONFLICT(run_id, payment_id) DO UPDATE SET version = excluded.version,
                    latest_update = excluded.latest_update WHERE excluded.version > payment_runs.version""",
                 (run_id, payment_id, facts["version"], envelope),
             )
             if applied.rowcount == 0:
+                db.rollback()
                 return False
             db.execute(
-                """INSERT INTO updates_outbox(event_id, run_id, envelope) VALUES (?, ?, ?)""",
+                """INSERT INTO updates_outbox(event_id, run_id, envelope) VALUES (%s, %s, %s)
+                   ON CONFLICT(event_id) DO NOTHING""",
                 (update["event_id"], run_id, envelope),
             )
+            db.commit()
         return True
 
     def pending(self) -> list[tuple[str, str, str]]:
-        with closing(sqlite3.connect(self.path, timeout=5)) as db:
+        with psycopg.connect(self.db_url) as db:
             return db.execute(
-                """SELECT event_id, run_id, envelope FROM updates_outbox WHERE published = 0 ORDER BY rowid LIMIT 100"""
+                """SELECT event_id, run_id, envelope FROM updates_outbox WHERE published = 0 ORDER BY id LIMIT 100"""
             ).fetchall()
 
     def acknowledge(self, event_id: str) -> None:
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+        with psycopg.connect(self.db_url) as db:
             db.execute(
-                "UPDATE updates_outbox SET published = 1 WHERE event_id = ?",
+                "UPDATE updates_outbox SET published = 1 WHERE event_id = %s",
                 (event_id,),
             )
+            db.commit()
 
 
 async def run(projection: Projection, bootstrap: str) -> None:
@@ -212,7 +226,7 @@ async def run(projection: Projection, bootstrap: str) -> None:
                             )
                 if batches:
                     await consumer.commit()
-        except (KafkaError, OSError, TimeoutError, sqlite3.Error) as error:
+        except (KafkaError, OSError, TimeoutError, psycopg.Error) as error:
             logger.warning("MX coordinator will retry after %s", type(error).__name__)
         finally:
             await consumer.stop()
@@ -222,13 +236,14 @@ async def run(projection: Projection, bootstrap: str) -> None:
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    default_path = (
-        Path(__file__).resolve().parents[1]
-        / "bank"
-        / ".mx-state"
-        / "coordinator.sqlite3"
+    default_db_url = os.environ.get(
+        "MX_COORDINATOR_DB_URL",
+        os.environ.get(
+            "COORDINATOR_DB_URL",
+            "postgresql://coordinator:coordinator_dev@127.0.0.1:5432/coordinator",
+        ),
     )
-    projection = Projection(Path(os.environ.get("MX_COORDINATOR_DB", default_path)))
+    projection = Projection(default_db_url)
     asyncio.run(
         run(projection, os.environ.get("MX_KAFKA_BOOTSTRAP", "127.0.0.1:19092"))
     )
