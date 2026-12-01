@@ -1,0 +1,78 @@
+{
+  "fixture_id": "13-s8-missing-payment-document",
+  "scenario": "S8",
+  "status": "SYNTHETIC",
+  "awaiting_inputs": [
+    "I3"
+  ],
+  "confirmed_sources": [
+    "TEAM_SPEC.md (FR-03 empty search result explanation, FR-12 missing data)"
+  ],
+  "purpose": "Synthetic BankResult with empty transactions list when no payment document matches repeat-payment query",
+  "expected_links": {
+    "observation_ids": [
+      "obs_doc_missing_1"
+    ],
+    "entity_ids": {
+      "transaction_ids": [],
+      "document_ids": [],
+      "command_ids": [
+        "cmd_find_doc_missing_01"
+      ]
+    }
+  },
+  "upstream_event": {
+    "event_id": "evt_bank_s8_missing_01",
+    "type": "BankResult",
+    "schema_version": 1,
+    "run_id": "run_s8_missing",
+    "trace_id": "tr_s8_missing_01",
+    "causation_id": "cmd_find_doc_missing_01",
+    "timestamp": "2026-12-01T12:32:00+03:00",
+    "payload": {
+      "command_id": "cmd_find_doc_missing_01",
+      "operation": "Transactions",
+      "status": "EMPTY",
+      "transactions": [],
+      "empty_reason": "Платёжные документы по запросу 'аренда' не найдены"
+    }
+  },
+  "observations": [
+    {
+      "id": "obs_doc_missing_1",
+      "kind": "transactions",
+      "source": "bank",
+      "command_id": "cmd_find_doc_missing_01",
+      "transactions": [],
+      "empty_reason": "Платёжные документы по запросу 'аренда' не найдены"
+    }
+  ],
+  "step_request": {
+    "schema_version": 1,
+    "run_id": "run_s8_missing",
+    "step_id": "step_s8_missing_02",
+    "trace_id": "tr_s8_missing_01",
+    "message": "Повтори последний платёж за аренду",
+    "history": [
+      {
+        "role": "user",
+        "content": "Повтори последний платёж за аренду",
+        "step_id": "step_s8_missing_01"
+      }
+    ],
+    "observations": [
+      {
+        "id": "obs_doc_missing_1",
+        "kind": "transactions",
+        "source": "bank",
+        "command_id": "cmd_find_doc_missing_01",
+        "transactions": [],
+        "empty_reason": "Платёжные документы по запросу 'аренда' не найдены"
+      }
+    ],
+    "allowed_actions": [
+      "clarify",
+      "answer"
+    ]
+  }
+}

@@ -1,0 +1,75 @@
+{
+  "fixture_id": "11-knowledge-rules-found-empty",
+  "scenario": "S10",
+  "status": "SYNTHETIC",
+  "awaiting_inputs": [
+    "I4"
+  ],
+  "confirmed_sources": [
+    "services/knowledge/README.md (RulesFound empty list with reason)"
+  ],
+  "purpose": "Synthetic empty RulesFound response when knowledge base has no confirmed rule source for the question",
+  "expected_links": {
+    "observation_ids": [
+      "obs_rules_empty_1"
+    ],
+    "entity_ids": {
+      "rule_ids": [],
+      "command_ids": [
+        "cmd_search_rules_empty_01"
+      ]
+    }
+  },
+  "upstream_event": {
+    "event_id": "evt_know_empty_01",
+    "type": "RulesFound",
+    "schema_version": 1,
+    "run_id": "run_know_empty_01",
+    "trace_id": "tr_know_empty_01",
+    "causation_id": "cmd_search_rules_empty_01",
+    "timestamp": "2026-12-01T12:25:00+03:00",
+    "payload": {
+      "command_id": "cmd_search_rules_empty_01",
+      "status": "EMPTY",
+      "rules": [],
+      "empty_reason": "Подтверждённый источник в справочнике не найден"
+    }
+  },
+  "observations": [
+    {
+      "id": "obs_rules_empty_1",
+      "kind": "rules_found",
+      "source": "knowledge",
+      "command_id": "cmd_search_rules_empty_01",
+      "rules": [],
+      "empty_reason": "Подтверждённый источник в справочнике не найден"
+    }
+  ],
+  "step_request": {
+    "schema_version": 1,
+    "run_id": "run_know_empty_01",
+    "step_id": "step_know_empty_02",
+    "trace_id": "tr_know_empty_01",
+    "message": "Почему нельзя перевести криптовалюту с расчётного счёта ИП?",
+    "history": [
+      {
+        "role": "user",
+        "content": "Почему нельзя перевести криптовалюту с расчётного счёта ИП?",
+        "step_id": "step_know_empty_01"
+      }
+    ],
+    "observations": [
+      {
+        "id": "obs_rules_empty_1",
+        "kind": "rules_found",
+        "source": "knowledge",
+        "command_id": "cmd_search_rules_empty_01",
+        "rules": [],
+        "empty_reason": "Подтверждённый источник в справочнике не найден"
+      }
+    ],
+    "allowed_actions": [
+      "answer"
+    ]
+  }
+}

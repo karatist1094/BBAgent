@@ -1,0 +1,113 @@
+{
+  "fixture_id": "12-s8-found-payment-document",
+  "scenario": "S8",
+  "status": "SYNTHETIC",
+  "awaiting_inputs": [
+    "I3"
+  ],
+  "confirmed_sources": [
+    "TEAM_SPEC.md (S8 repeat last rent payment, FR-14 requisites from found document)"
+  ],
+  "purpose": "Synthetic BankResult containing complete found payment document for S8/A15 repeat payment draft",
+  "expected_links": {
+    "observation_ids": [
+      "obs_doc_rent_1"
+    ],
+    "entity_ids": {
+      "document_ids": [
+        "doc_rent_2026_11"
+      ],
+      "account_ids": [
+        "acc_byn_01"
+      ],
+      "counterparty_ids": [
+        "cp_arendaservice_01"
+      ],
+      "command_ids": [
+        "cmd_find_doc_s8_01"
+      ]
+    }
+  },
+  "upstream_event": {
+    "event_id": "evt_bank_s8_doc_01",
+    "type": "BankResult",
+    "schema_version": 1,
+    "run_id": "run_s8_01",
+    "trace_id": "tr_s8_002",
+    "causation_id": "cmd_find_doc_s8_01",
+    "timestamp": "2026-12-01T12:30:00+03:00",
+    "payload": {
+      "command_id": "cmd_find_doc_s8_01",
+      "operation": "Transactions",
+      "status": "OK",
+      "document": {
+        "document_id": "doc_rent_2026_11",
+        "account_id": "acc_byn_01",
+        "counterparty_id": "cp_arendaservice_01",
+        "counterparty_name": "ООО АрендаСервис",
+        "amount": "700.00",
+        "currency": "BYN",
+        "purpose": "Оплата аренды офиса по договору №12 от 01.02.2026",
+        "date": "2026-11-01",
+        "status": "EXECUTED"
+      }
+    }
+  },
+  "observations": [
+    {
+      "id": "obs_doc_rent_1",
+      "kind": "payment_document",
+      "source": "bank",
+      "command_id": "cmd_find_doc_s8_01",
+      "document": {
+        "document_id": "doc_rent_2026_11",
+        "account_id": "acc_byn_01",
+        "counterparty_id": "cp_arendaservice_01",
+        "counterparty_name": "ООО АрендаСервис",
+        "amount": "700.00",
+        "currency": "BYN",
+        "purpose": "Оплата аренды офиса по договору №12 от 01.02.2026",
+        "date": "2026-11-01",
+        "status": "EXECUTED"
+      }
+    }
+  ],
+  "step_request": {
+    "schema_version": 1,
+    "run_id": "run_s8_01",
+    "step_id": "step_s8_02",
+    "trace_id": "tr_s8_002",
+    "message": "Повтори последний платёж за аренду",
+    "history": [
+      {
+        "role": "user",
+        "content": "Повтори последний платёж за аренду",
+        "step_id": "step_s8_01"
+      }
+    ],
+    "observations": [
+      {
+        "id": "obs_doc_rent_1",
+        "kind": "payment_document",
+        "source": "bank",
+        "command_id": "cmd_find_doc_s8_01",
+        "document": {
+          "document_id": "doc_rent_2026_11",
+          "account_id": "acc_byn_01",
+          "counterparty_id": "cp_arendaservice_01",
+          "counterparty_name": "ООО АрендаСервис",
+          "amount": "700.00",
+          "currency": "BYN",
+          "purpose": "Оплата аренды офиса по договору №12 от 01.02.2026",
+          "date": "2026-11-01",
+          "status": "EXECUTED"
+        }
+      }
+    ],
+    "allowed_actions": [
+      "draft",
+      "clarify",
+      "answer"
+    ]
+  }
+}

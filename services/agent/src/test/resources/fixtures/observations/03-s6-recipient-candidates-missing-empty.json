@@ -1,0 +1,77 @@
+{
+  "fixture_id": "03-s6-recipient-candidates-missing-empty",
+  "scenario": "S6",
+  "status": "SYNTHETIC",
+  "awaiting_inputs": [
+    "I3"
+  ],
+  "confirmed_sources": [
+    "TEAM_SPEC.md (FR-12 empty counterparty search)"
+  ],
+  "purpose": "Synthetic BankResult with empty recipient candidates list when counterparty is not found",
+  "expected_links": {
+    "observation_ids": [
+      "obs_cp_empty_1"
+    ],
+    "entity_ids": {
+      "candidate_ids": [],
+      "command_ids": [
+        "cmd_find_cp_empty_01"
+      ]
+    }
+  },
+  "upstream_event": {
+    "event_id": "evt_bank_cp_empty_01",
+    "type": "BankResult",
+    "schema_version": 1,
+    "run_id": "run_cp_empty_01",
+    "trace_id": "tr_cp_empty_001",
+    "causation_id": "cmd_find_cp_empty_01",
+    "timestamp": "2026-12-01T12:05:00+03:00",
+    "payload": {
+      "command_id": "cmd_find_cp_empty_01",
+      "operation": "FindCounterparty",
+      "status": "EMPTY",
+      "candidates": [],
+      "reason": "Контрагент по запросу 'НеизвестныйПоставщик' не найден"
+    }
+  },
+  "observations": [
+    {
+      "id": "obs_cp_empty_1",
+      "kind": "counterparty_candidates",
+      "source": "bank",
+      "command_id": "cmd_find_cp_empty_01",
+      "candidates": [],
+      "empty_reason": "Контрагент по запросу 'НеизвестныйПоставщик' не найден"
+    }
+  ],
+  "step_request": {
+    "schema_version": 1,
+    "run_id": "run_cp_empty_01",
+    "step_id": "step_cp_empty_02",
+    "trace_id": "tr_cp_empty_001",
+    "message": "Заплати НеизвестныйПоставщик 300 BYN",
+    "history": [
+      {
+        "role": "user",
+        "content": "Заплати НеизвестныйПоставщик 300 BYN",
+        "step_id": "step_cp_empty_01"
+      }
+    ],
+    "observations": [
+      {
+        "id": "obs_cp_empty_1",
+        "kind": "counterparty_candidates",
+        "source": "bank",
+        "command_id": "cmd_find_cp_empty_01",
+        "candidates": [],
+        "empty_reason": "Контрагент по запросу 'НеизвестныйПоставщик' не найден"
+      }
+    ],
+    "allowed_actions": [
+      "clarify",
+      "answer"
+    ]
+  }
+}

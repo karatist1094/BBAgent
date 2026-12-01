@@ -1,0 +1,118 @@
+{
+  "fixture_id": "02-s4-counterparty-single-bank-result",
+  "scenario": "S4",
+  "status": "SYNTHETIC",
+  "awaiting_inputs": [
+    "I3"
+  ],
+  "confirmed_sources": [
+    "TEAM_SPEC.md (S4 counterparty ООО Ромашка)"
+  ],
+  "purpose": "Synthetic BankResult for FindCounterparty returning a single unambiguous recipient for S4",
+  "expected_links": {
+    "observation_ids": [
+      "obs_cp_1"
+    ],
+    "entity_ids": {
+      "candidate_ids": [
+        "cp_romashka_01"
+      ],
+      "command_ids": [
+        "cmd_find_cp_s4_01"
+      ]
+    }
+  },
+  "upstream_event": {
+    "event_id": "evt_bank_s4_cp_01",
+    "type": "BankResult",
+    "schema_version": 1,
+    "run_id": "run_s4_01",
+    "trace_id": "tr_s4_001",
+    "causation_id": "cmd_find_cp_s4_01",
+    "timestamp": "2026-12-01T12:00:01+03:00",
+    "payload": {
+      "command_id": "cmd_find_cp_s4_01",
+      "operation": "FindCounterparty",
+      "status": "OK",
+      "candidates": [
+        {
+          "id": "cp_romashka_01",
+          "name": "ООО Ромашка",
+          "unp": "190000001",
+          "iban": "BY00TEST00000000000000000101",
+          "is_known": true,
+          "score": "1.00"
+        }
+      ],
+      "rejection_reasons": []
+    }
+  },
+  "observations": [
+    {
+      "id": "obs_cp_1",
+      "kind": "counterparty_candidates",
+      "source": "bank",
+      "command_id": "cmd_find_cp_s4_01",
+      "candidates": [
+        {
+          "id": "cp_romashka_01",
+          "name": "ООО Ромашка",
+          "unp": "190000001",
+          "iban": "BY00TEST00000000000000000101",
+          "is_known": true,
+          "score": 1.0
+        }
+      ]
+    }
+  ],
+  "step_request": {
+    "schema_version": 1,
+    "run_id": "run_s4_01",
+    "step_id": "step_s4_02",
+    "trace_id": "tr_s4_001",
+    "message": "Оплати счёт ООО Ромашка на 1 500 BYN за услуги",
+    "history": [
+      {
+        "role": "user",
+        "content": "Оплати счёт ООО Ромашка на 1 500 BYN за услуги",
+        "step_id": "step_s4_01"
+      },
+      {
+        "role": "step",
+        "content": "Выполнен поиск получателя ООО Ромашка",
+        "step_id": "step_s4_01",
+        "action": "bank_read",
+        "arguments": {
+          "operation": "find_counterparty",
+          "filters": {
+            "query": "ООО Ромашка"
+          }
+        },
+        "evidence": []
+      }
+    ],
+    "observations": [
+      {
+        "id": "obs_cp_1",
+        "kind": "counterparty_candidates",
+        "source": "bank",
+        "command_id": "cmd_find_cp_s4_01",
+        "candidates": [
+          {
+            "id": "cp_romashka_01",
+            "name": "ООО Ромашка",
+            "unp": "190000001",
+            "iban": "BY00TEST00000000000000000101",
+            "is_known": true,
+            "score": 1.0
+          }
+        ]
+      }
+    ],
+    "allowed_actions": [
+      "bank_read",
+      "clarify",
+      "answer"
+    ]
+  }
+}

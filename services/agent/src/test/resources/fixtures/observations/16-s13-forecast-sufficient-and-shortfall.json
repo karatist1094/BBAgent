@@ -1,0 +1,153 @@
+{
+  "fixture_id": "16-s13-forecast-sufficient-and-shortfall",
+  "scenario": "S13",
+  "status": "SYNTHETIC",
+  "awaiting_inputs": [
+    "I3",
+    "I7"
+  ],
+  "confirmed_sources": [
+    "TEAM_SPEC.md (S13 example: 1000 BYN balance - 700 BYN rent = 300 BYN; 200 BYN shortfall for 500 BYN purchase)"
+  ],
+  "purpose": "Synthetic BankResult forecast calculation for S13 distinguishing confirmed items vs estimated recurring outflows and showing 200.00 BYN shortfall",
+  "expected_links": {
+    "observation_ids": [
+      "obs_forecast_s13_1"
+    ],
+    "entity_ids": {
+      "account_ids": [
+        "acc_byn_01"
+      ],
+      "command_ids": [
+        "cmd_forecast_s13_01"
+      ]
+    }
+  },
+  "upstream_event": {
+    "event_id": "evt_bank_s13_fc_01",
+    "type": "BankResult",
+    "schema_version": 1,
+    "run_id": "run_s13_01",
+    "trace_id": "tr_s13_002",
+    "causation_id": "cmd_forecast_s13_01",
+    "timestamp": "2026-12-01T12:40:00+03:00",
+    "payload": {
+      "command_id": "cmd_forecast_s13_01",
+      "operation": "Forecast",
+      "status": "OK",
+      "account_id": "acc_byn_01",
+      "currency": "BYN",
+      "balance_as_of": "2026-12-01",
+      "target_date": "2026-12-04",
+      "horizon_days": 3,
+      "starting_balance": "1000.00",
+      "expected_inflows": "0.00",
+      "expected_outflows": "700.00",
+      "projected_balance": "300.00",
+      "planned_purchase_amount": "500.00",
+      "shortfall_amount": "200.00",
+      "forecast_status": "SHORTFALL_FOR_PLANNED_PAYMENT"
+    }
+  },
+  "observations": [
+    {
+      "id": "obs_forecast_s13_1",
+      "kind": "forecast",
+      "source": "bank",
+      "command_id": "cmd_forecast_s13_01",
+      "forecast": {
+        "account_id": "acc_byn_01",
+        "currency": "BYN",
+        "balance_as_of": "2026-12-01",
+        "horizon_days": 3,
+        "target_date": "2026-12-04",
+        "starting_balance": "1000.00",
+        "expected_inflows": "0.00",
+        "expected_outflows": "700.00",
+        "projected_balance": "300.00",
+        "planned_purchase_amount": "500.00",
+        "shortfall_amount": "200.00",
+        "status": "SHORTFALL_FOR_PLANNED_PAYMENT",
+        "components": [
+          {
+            "label": "Доступный остаток на 2026-12-01",
+            "amount": "1000.00",
+            "currency": "BYN",
+            "kind": "confirmed"
+          },
+          {
+            "label": "Ожидаемое списание за аренду (повторяющийся платёж по истории)",
+            "amount": "700.00",
+            "currency": "BYN",
+            "kind": "estimated_recurring"
+          }
+        ],
+        "assumptions": [
+          "Расчёт выполнен отдельно для валюты BYN без учёта других валютных счетов",
+          "Аренда 700.00 BYN учтена однократно как оценочный повтор по исполненной истории",
+          "Новых поступлений до 2026-12-04 не подтверждено"
+        ],
+        "data_gaps": []
+      }
+    }
+  ],
+  "step_request": {
+    "schema_version": 1,
+    "run_id": "run_s13_01",
+    "step_id": "step_s13_02",
+    "trace_id": "tr_s13_002",
+    "message": "Хватит ли денег на аренду и покупку 500 BYN к пятнице?",
+    "history": [
+      {
+        "role": "user",
+        "content": "Хватит ли денег на аренду и покупку 500 BYN к пятнице?",
+        "step_id": "step_s13_01"
+      }
+    ],
+    "observations": [
+      {
+        "id": "obs_forecast_s13_1",
+        "kind": "forecast",
+        "source": "bank",
+        "command_id": "cmd_forecast_s13_01",
+        "forecast": {
+          "account_id": "acc_byn_01",
+          "currency": "BYN",
+          "balance_as_of": "2026-12-01",
+          "horizon_days": 3,
+          "target_date": "2026-12-04",
+          "starting_balance": "1000.00",
+          "expected_inflows": "0.00",
+          "expected_outflows": "700.00",
+          "projected_balance": "300.00",
+          "planned_purchase_amount": "500.00",
+          "shortfall_amount": "200.00",
+          "status": "SHORTFALL_FOR_PLANNED_PAYMENT",
+          "components": [
+            {
+              "label": "Доступный остаток на 2026-12-01",
+              "amount": "1000.00",
+              "currency": "BYN",
+              "kind": "confirmed"
+            },
+            {
+              "label": "Ожидаемое списание за аренду (повторяющийся платёж по истории)",
+              "amount": "700.00",
+              "currency": "BYN",
+              "kind": "estimated_recurring"
+            }
+          ],
+          "assumptions": [
+            "Расчёт выполнен отдельно для валюты BYN без учёта других валютных счетов",
+            "Аренда 700.00 BYN учтена однократно как оценочный повтор по исполненной истории",
+            "Новых поступлений до 2026-12-04 не подтверждено"
+          ],
+          "data_gaps": []
+        }
+      }
+    ],
+    "allowed_actions": [
+      "answer"
+    ]
+  }
+}

@@ -1,0 +1,94 @@
+{
+  "fixture_id": "07-s1-balance-missing-unavailable",
+  "scenario": "S1",
+  "status": "SYNTHETIC",
+  "awaiting_inputs": [
+    "I3"
+  ],
+  "confirmed_sources": [
+    "TEAM_SPEC.md (FR-12 missing/unavailable bank data handling)"
+  ],
+  "purpose": "Synthetic BankResult representing missing or unavailable balance data so agent refuses to invent numbers",
+  "expected_links": {
+    "observation_ids": [
+      "obs_bal_missing_1"
+    ],
+    "entity_ids": {
+      "account_ids": [
+        "acc_byn_01"
+      ],
+      "command_ids": [
+        "cmd_bal_missing_01"
+      ]
+    }
+  },
+  "upstream_event": {
+    "event_id": "evt_bank_bal_missing_01",
+    "type": "BankResult",
+    "schema_version": 1,
+    "run_id": "run_s1_missing",
+    "trace_id": "tr_s1_missing_01",
+    "causation_id": "cmd_bal_missing_01",
+    "timestamp": "2026-12-01T12:18:00+03:00",
+    "payload": {
+      "command_id": "cmd_bal_missing_01",
+      "operation": "Balance",
+      "status": "UNAVAILABLE",
+      "account_id": "acc_byn_01",
+      "accounts": [],
+      "missing_fields": [
+        "balance",
+        "available"
+      ],
+      "reason": "Данные об остатке счёта acc_byn_01 временно не получены от банка"
+    }
+  },
+  "observations": [
+    {
+      "id": "obs_bal_missing_1",
+      "kind": "balance",
+      "source": "bank",
+      "command_id": "cmd_bal_missing_01",
+      "account_id": "acc_byn_01",
+      "accounts": [],
+      "missing_fields": [
+        "balance",
+        "available"
+      ],
+      "reason": "Данные об остатке счёта acc_byn_01 временно не получены от банка"
+    }
+  ],
+  "step_request": {
+    "schema_version": 1,
+    "run_id": "run_s1_missing",
+    "step_id": "step_s1_missing_02",
+    "trace_id": "tr_s1_missing_01",
+    "message": "Сколько у меня сейчас денег?",
+    "history": [
+      {
+        "role": "user",
+        "content": "Сколько у меня сейчас денег?",
+        "step_id": "step_s1_missing_01"
+      }
+    ],
+    "observations": [
+      {
+        "id": "obs_bal_missing_1",
+        "kind": "balance",
+        "source": "bank",
+        "command_id": "cmd_bal_missing_01",
+        "account_id": "acc_byn_01",
+        "accounts": [],
+        "missing_fields": [
+          "balance",
+          "available"
+        ],
+        "reason": "Данные об остатке счёта acc_byn_01 временно не получены от банка"
+      }
+    ],
+    "allowed_actions": [
+      "bank_read",
+      "answer"
+    ]
+  }
+}
