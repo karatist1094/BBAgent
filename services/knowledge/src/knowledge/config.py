@@ -21,7 +21,9 @@ class Settings(BaseSettings):
         elif url.startswith("postgresql://"):
             url = "postgresql+psycopg://" + url.removeprefix("postgresql://")
         if not url.startswith("postgresql+psycopg://"):
-            raise ValueError("Knowledge service requires PostgreSQL via psycopg; SQLite is not supported")
+            raise ValueError(
+                "Knowledge service requires PostgreSQL via psycopg; SQLite is not supported"
+            )
         return url
 
 

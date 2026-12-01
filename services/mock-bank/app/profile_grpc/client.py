@@ -19,6 +19,24 @@ class ProfileIdentityClient(Protocol):
     async def close(self) -> None: ...
 
 
+def map_grpc_error(exc: grpc.RpcError) -> BankError:
+    code_fn = getattr(exc, "code", None)
+    code = code_fn() if callable(code_fn) else None
+    if code == grpc.StatusCode.UNAUTHENTICATED:
+        return BankError(
+            401, "INVALID_ACCESS_TOKEN", "Токен отсутствует, истек или недействителен"
+        )
+    if code == grpc.StatusCode.PERMISSION_DENIED:
+        return BankError(
+            403, "BANK_PROFILE_FORBIDDEN", "Пользователь не привязан к банковскому клиенту"
+        )
+    if code in (grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED):
+        return BankError(
+            503, "PROFILE_SERVICE_UNAVAILABLE", "Не удалось проверить профиль пользователя"
+        )
+    return BankError(502, "PROFILE_SERVICE_ERROR", "Ошибка проверки профиля пользователя")
+
+
 class ProfileGrpcClient:
     def __init__(self, target: str | None = None, timeout_seconds: float = 3.0) -> None:
         self.target = target or os.getenv("PROFILE_GRPC_TARGET", "backend:50051")
@@ -36,22 +54,8 @@ class ProfileGrpcClient:
                 ),
                 timeout=self.timeout_seconds,
             )
-        except grpc.aio.AioRpcError as exc:
-            if exc.code() == grpc.StatusCode.UNAUTHENTICATED:
-                raise BankError(
-                    401, "INVALID_ACCESS_TOKEN", "Токен отсутствует, истек или недействителен"
-                ) from exc
-            if exc.code() == grpc.StatusCode.PERMISSION_DENIED:
-                raise BankError(
-                    403, "BANK_PROFILE_FORBIDDEN", "Пользователь не привязан к банковскому клиенту"
-                ) from exc
-            if exc.code() in (grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED):
-                raise BankError(
-                    503, "PROFILE_SERVICE_UNAVAILABLE", "Не удалось проверить профиль пользователя"
-                ) from exc
-            raise BankError(
-                502, "PROFILE_SERVICE_ERROR", "Ошибка проверки профиля пользователя"
-            ) from exc
+        except (grpc.aio.AioRpcError, grpc.RpcError) as exc:
+            raise map_grpc_error(exc) from exc
 
         return BankUser(
             user_id=response.user_id,
@@ -71,6 +75,6 @@ class ProfileGrpcClient:
     async def ready(self, timeout_seconds: float = 1.0) -> bool:
         try:
             await asyncio.wait_for(self._channel.channel_ready(), timeout=timeout_seconds)
-        except TimeoutError:
+        except (TimeoutError, grpc.RpcError, OSError):
             return False
         return True

@@ -67,3 +67,10 @@ class StatusInput(StrictSchema):
 
 class SignaturePolicyInput(StrictSchema):
     requiredSignatures: Literal[1, 2]
+
+
+class ReviewInput(StrictSchema):
+    approved: StrictBool
+    evidence_type: Literal["contract", "invoice", "payment_basis"]
+    reference: StrictStr = Field(pattern=r"^[a-zA-Z0-9А-Яа-яЁё._/-]{1,64}$")
+

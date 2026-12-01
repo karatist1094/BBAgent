@@ -1,5 +1,7 @@
+aiokafka>=0.12,<1
 fastapi>=0.115,<1.0
 grpcio>=1.86,<2
+lxml>=6,<7
 protobuf>=7.35,<8
 slowapi>=0.1.10,<1
 uvicorn[standard]>=0.34,<1.0

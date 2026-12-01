@@ -1,7 +1,18 @@
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, ForeignKeyConstraint, Integer, Numeric, String, Text, func
+from sqlalchemy import (
+    Boolean,
+    Date,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    func,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -30,7 +41,9 @@ class Account(Base):
     __tablename__ = "source_accounts"
     __table_args__ = {"schema": "knowledge"}
 
-    client_id: Mapped[int] = mapped_column(ForeignKey("knowledge.source_clients.client_id"), primary_key=True)
+    client_id: Mapped[int] = mapped_column(
+        ForeignKey("knowledge.source_clients.client_id"), primary_key=True
+    )
     account_number: Mapped[str] = mapped_column(String(34), primary_key=True)
     balance: Mapped[Decimal | None] = mapped_column(Numeric(20, 2))
     currency_code: Mapped[str | None] = mapped_column(String(3))
@@ -61,7 +74,9 @@ class ClientCounterparty(Base):
     __tablename__ = "source_client_counterparties"
     __table_args__ = {"schema": "knowledge"}
 
-    client_id: Mapped[int] = mapped_column(ForeignKey("knowledge.source_clients.client_id"), primary_key=True)
+    client_id: Mapped[int] = mapped_column(
+        ForeignKey("knowledge.source_clients.client_id"), primary_key=True
+    )
     counterparty_id: Mapped[str] = mapped_column(String(32), primary_key=True)
     source_file: Mapped[str] = mapped_column(Text, nullable=False)
 
@@ -77,7 +92,9 @@ class BankDocument(Base):
         {"schema": "knowledge"},
     )
 
-    client_id: Mapped[int] = mapped_column(ForeignKey("knowledge.source_clients.client_id"), primary_key=True)
+    client_id: Mapped[int] = mapped_column(
+        ForeignKey("knowledge.source_clients.client_id"), primary_key=True
+    )
     document_id: Mapped[int] = mapped_column(Integer, primary_key=True)
     doc_type: Mapped[str | None] = mapped_column(String(64))
     status_id: Mapped[int | None] = mapped_column(Integer)
@@ -113,7 +130,9 @@ class Rule(Base):
     source_version: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
     approved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    embedding: Mapped[list[float] | None] = mapped_column(JSONB)
+    embedding: Mapped[list[float] | None] = mapped_column(JSONB(none_as_null=True))
     embedding_model: Mapped[str | None] = mapped_column(Text)
     text_hash: Mapped[str] = mapped_column(String(64), nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

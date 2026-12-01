@@ -15,6 +15,13 @@ class BankError(Exception):
     message: str
 
 
+def _status_phrase(status_code: int) -> str:
+    try:
+        return HTTPStatus(status_code).phrase
+    except ValueError:
+        return "Error"
+
+
 def error_response(request: Request, error: BankError) -> JSONResponse:
     now = datetime.now(UTC).isoformat().replace("+00:00", "Z")
     return JSONResponse(
@@ -24,7 +31,7 @@ def error_response(request: Request, error: BankError) -> JSONResponse:
             "timestamp": now,
             "requestId": getattr(request.state, "request_id", "unknown"),
             "status": error.status_code,
-            "error": HTTPStatus(error.status_code).phrase,
+            "error": _status_phrase(error.status_code),
             "code": error.code,
             "message": error.message,
             "path": request.url.path,

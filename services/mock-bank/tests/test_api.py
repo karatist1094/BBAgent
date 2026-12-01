@@ -177,15 +177,18 @@ def test_routes_use_profile_identity_and_archive_client_fixture(client: TestClie
     assert invalid_token.status_code == 401
 
 
-def test_readiness_includes_profile_grpc_dependency(client: TestClient) -> None:
-    response = client.get("/health/ready")
+def test_readiness_requires_auth_and_checks_profile_grpc_dependency(client: TestClient) -> None:
+    unauthenticated = client.get("/health/ready")
+    assert unauthenticated.status_code == 401
+    assert unauthenticated.json()["code"] == "AUTHENTICATION_REQUIRED"
 
+    response = client.get("/health/ready", headers={"Authorization": "Bearer user-token"})
     assert response.status_code == 200
-    assert response.json() == {
-        "service": "mock-bank",
-        "status": "ready",
-        "profileService": "ready",
-    }
+    assert response.json() == {"status": "ready"}
+
+    liveness = client.get("/health")
+    assert liveness.status_code == 200
+    assert liveness.json() == {"status": "ok"}
 
 
 def test_request_id_is_required_for_versioned_bank_api(client: TestClient) -> None:
@@ -198,13 +201,17 @@ def test_request_id_is_required_for_versioned_bank_api(client: TestClient) -> No
     assert response.json()["code"] == "REQUEST_ID_REQUIRED"
 
 
-def test_openapi_declares_bearer_authentication_for_bank_routes(client: TestClient) -> None:
-    schema = client.get("/openapi.json").json()
+def test_openapi_docs_disabled_and_schema_declares_bearer_auth(client: TestClient) -> None:
+    assert client.get("/docs").status_code == 404
+    assert client.get("/redoc").status_code == 404
+    assert client.get("/openapi.json").status_code == 404
 
+    schema = client.app.openapi()
     assert "KeycloakBearer" in schema["components"]["securitySchemes"]
     assert schema["paths"]["/api/v1/clients/{client_id}"]["get"]["security"]
     assert schema["paths"]["/admin/reset"]["post"]["security"]
     assert "security" not in schema["paths"]["/health"]["get"]
+    assert schema["paths"]["/health/ready"]["get"]["security"]
 
 
 def test_profile_identity_scopes_client_and_admin_routes(client: TestClient) -> None:
