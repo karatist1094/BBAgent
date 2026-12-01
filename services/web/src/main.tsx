@@ -176,7 +176,7 @@ function App() {
   }
 
   async function login() {
-    if (!username.trim() || !password) return;
+    if (busy || !username.trim() || !password) return;
     setBusy(true); setError('');
     try {
       const currentSession = await api<Session>('/auth/login', {
@@ -245,12 +245,27 @@ function App() {
     finally { setBusy(false); }
   }
 
-  const latestBalance = [...runs].reverse().find(run => run.balance)?.balance ?? session?.balance;
+  if (!session) {
+    return <main className="session-screen">
+      {needsLogin ? <form className="login-box" aria-labelledby="login-title" onSubmit={event => { event.preventDefault(); void login(); }}>
+        <h1 id="login-title">Вход в бизнес-банк</h1>
+        <label>Логин<input value={username} readOnly={busy} onChange={event => setUsername(event.target.value)} autoComplete="username" /></label>
+        <label>Пароль<input type="password" value={password} readOnly={busy} onChange={event => setPassword(event.target.value)} autoComplete="current-password" /></label>
+        {error && <p className="error" role="alert">{error}</p>}
+        <button type="submit" className="confirm" disabled={busy || !username.trim() || !password}>{busy ? 'Входим…' : 'Войти'}</button>
+      </form> : error ? <div className="login-box">
+        <p className="error" role="alert">{error}</p>
+        <button className="text-button" onClick={() => void loadSession()}>Повторить загрузку</button>
+      </div> : <p role="status">Проверяем сессию…</p>}
+    </main>;
+  }
+
+  const latestBalance = [...runs].reverse().find(run => run.balance)?.balance ?? session.balance;
   return <div className="layout">
     <header className="app-bar">
       <div>
         <h1>Банковский помощник</h1>
-        {session?.demo && <span className="hint">Демо-режим</span>}
+        {session.demo && <span className="hint">Демо-режим</span>}
       </div>
       {latestBalance != null && <div className="account" aria-live="polite">
         <span className="hint">Расчётный счёт</span>
@@ -261,7 +276,7 @@ function App() {
       <aside className="sidebar" aria-labelledby="quick-requests">
         <h2 id="quick-requests">Быстрые запросы</h2>
         <div className="prompts">{prompts.map(({ icon, label, message }) =>
-          <button className="prompt" disabled={!session || busy} key={label} onClick={() => void send(message)}>
+          <button className="prompt" disabled={busy} key={label} onClick={() => void send(message)}>
             <Icon name={icon} /><span>{label}</span>
           </button>)}</div>
       </aside>
@@ -272,18 +287,7 @@ function App() {
         </button>}
       </div>}
       <section id="conversation" className="feed" ref={feed} aria-label="Переписка" tabIndex={0}>
-        {!visibleRuns.length && <div className="welcome">
-          {session ? <p>Запросы и результаты появятся здесь.</p> : needsLogin ? <form className="login-box" onSubmit={event => { event.preventDefault(); void login(); }}>
-            <h2>Вход в бизнес-банк</h2>
-            {error && <p className="error" role="alert">{error}</p>}
-            <label>Логин<input aria-label="Логин" value={username} onChange={event => setUsername(event.target.value)} autoComplete="username" /></label>
-            <label>Пароль<input aria-label="Пароль" type="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete="current-password" /></label>
-            <button type="submit" className="confirm" disabled={busy || !username.trim() || !password}>Войти</button>
-          </form> : error ? <>
-            <p className="error" role="alert">{error}</p>
-            <button className="text-button" onClick={() => void loadSession()}>Повторить загрузку</button>
-          </> : <p role="status">Загружаем данные счёта…</p>}
-        </div>}
+        {!visibleRuns.length && <div className="welcome"><p>Запросы и результаты появятся здесь.</p></div>}
         {visibleRuns.map(run => <article key={run.run_id} className="turn" ref={run.run_id === latest ? latestTurn : null}>
           {run.message && <p className="user-message">{run.message}</p>}
           <div className="answer">
@@ -298,7 +302,7 @@ function App() {
               {run.forecast.assumptions.map(item => <p key={item}><b>Допущение.</b> {item}</p>)}
               {run.forecast.gaps.map(item => <p key={item}><b>Не хватает данных.</b> {item}</p>)}
             </section>}
-            {run.payment && session && <PaymentCard key={run.payment.id + ':' + run.payment.version} run={run} payment={run.payment} session={session} refresh={() => refresh(run.run_id)} />}
+            {run.payment && <PaymentCard key={run.payment.id + ':' + run.payment.version} run={run} payment={run.payment} session={session} refresh={() => refresh(run.run_id)} />}
             {!!run.trace?.length && <div className="explain"><details><summary>Шаги запроса</summary><ol>{run.trace.map((step, index) => <li key={index}><strong>{step.operation}</strong><span>{step.outcome}</span>
               {step.at && <time dateTime={step.at}>{new Date(step.at).toLocaleString('ru-BY', { timeZone: 'Europe/Minsk' })} (Минск)</time>}</li>)}</ol>
               <small>ID трассировки <code>{run.trace_id}</code></small></details>
@@ -307,13 +311,13 @@ function App() {
         </article>)}
       </section>
       <footer>
-        {error && (session || visibleRuns.length > 0) && <p className="error" role="alert">{error}</p>}
+        {error && <p className="error" role="alert">{error}</p>}
         {busy && <p className="hint" role="status">Отправляем запрос…</p>}
         <form className="composer" onSubmit={event => { event.preventDefault(); void send(draft.trim()); }}>
           <textarea ref={composer} aria-label="Сообщение" maxLength={4000} rows={1} placeholder="Напишите банковский запрос" value={draft} onChange={event => setDraft(event.target.value)} onKeyDown={event => {
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(draft.trim()); }
           }} />
-          <button type="submit" disabled={!session || busy || !draft.trim()} aria-label="Отправить"><Icon name="send" /></button>
+          <button type="submit" disabled={busy || !draft.trim()} aria-label="Отправить"><Icon name="send" /></button>
         </form>
       </footer>
     </main>
