@@ -64,3 +64,7 @@ certs/*.crt
 
 **/private*.pem
 **/*private*.key
+
+# Obsidian
+.obsidian/
+**/.obsidian/
