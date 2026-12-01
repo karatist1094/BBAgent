@@ -1,0 +1,36 @@
+{
+  "id": "10-negative-400-invalid-allowed-action",
+  "title": "Forbidden execution action confirm_payment in allowed_actions returns 400 invalid_allowed_action",
+  "contract_status": "PROPOSED_I1",
+  "expected_http_status": 400,
+  "headers": {
+    "Content-Type": "application/json",
+    "X-Service-Token": "local-dev-token"
+  },
+  "request": {
+    "schema_version": 1,
+    "run_id": "r1",
+    "step_id": "s2",
+    "trace_id": "t-bad-action-1",
+    "message": "Подтверди платёж",
+    "history": [],
+    "observations": [],
+    "allowed_actions": [
+      "confirm_payment",
+      "answer"
+    ]
+  },
+  "expected_response": {
+    "code": "invalid_allowed_action",
+    "message": "Unsupported or forbidden action in allowed_actions",
+    "trace_id": "t-bad-action-1",
+    "step_id": "s2",
+    "retryable": false,
+    "details": [
+      {
+        "field": "allowed_actions[0]",
+        "reason": "action 'confirm_payment' is not supported by agent contract"
+      }
+    ]
+  }
+}

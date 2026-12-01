@@ -1,0 +1,67 @@
+{
+  "id": "14-error-502-invalid-model-output",
+  "title": "Invalid LLM provider output (disallowed action outside allowed_actions) rejected before HTTP 200",
+  "contract_status": "PROPOSED_I1",
+  "expected_http_status": 502,
+  "headers": {
+    "Content-Type": "application/json",
+    "X-Service-Token": "local-dev-token"
+  },
+  "request": {
+    "schema_version": 1,
+    "run_id": "r1",
+    "step_id": "s2",
+    "trace_id": "t-bad-llm-1",
+    "message": "Заплати Агро 300 BYN",
+    "history": [],
+    "observations": [
+      {
+        "id": "obs1",
+        "candidates": [
+          {
+            "id": "c1",
+            "name": "Агро-Плюс"
+          },
+          {
+            "id": "c2",
+            "name": "Агро Сервис"
+          }
+        ]
+      }
+    ],
+    "allowed_actions": [
+      "clarify",
+      "answer"
+    ]
+  },
+  "simulation": {
+    "type": "invalid_model_output",
+    "provider_raw_output": {
+      "step_id": "s2",
+      "action": "draft",
+      "arguments": {
+        "account_id": "acc-1",
+        "counterparty_id": "c1",
+        "amount": "300.00",
+        "currency": "BYN",
+        "purpose": "Оплата"
+      },
+      "evidence": [
+        "obs1"
+      ]
+    }
+  },
+  "expected_response": {
+    "code": "invalid_model_output",
+    "message": "Model output failed contract validation",
+    "trace_id": "t-bad-llm-1",
+    "step_id": "s2",
+    "retryable": true,
+    "details": [
+      {
+        "field": "action",
+        "reason": "disallowed_action"
+      }
+    ]
+  }
+}

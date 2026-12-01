@@ -1,0 +1,35 @@
+{
+  "id": "06-negative-400-missing-field",
+  "title": "Missing required field 'message' returns 400 validation_error with echoed trace_id",
+  "contract_status": "PROPOSED_I1",
+  "expected_http_status": 400,
+  "headers": {
+    "Content-Type": "application/json",
+    "X-Service-Token": "local-dev-token"
+  },
+  "request": {
+    "schema_version": 1,
+    "run_id": "r1",
+    "step_id": "s2",
+    "trace_id": "t-missing-msg-1",
+    "history": [],
+    "observations": [],
+    "allowed_actions": [
+      "clarify",
+      "answer"
+    ]
+  },
+  "expected_response": {
+    "code": "validation_error",
+    "message": "Request validation failed",
+    "trace_id": "t-missing-msg-1",
+    "step_id": "s2",
+    "retryable": false,
+    "details": [
+      {
+        "field": "message",
+        "reason": "must not be blank"
+      }
+    ]
+  }
+}

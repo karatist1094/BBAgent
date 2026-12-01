@@ -1,0 +1,76 @@
+{
+  "id": "05-positive-answer-s7",
+  "title": "S7 final answer explaining 700.00 BYN deficit, POL-003 source, and next step",
+  "contract_status": "PROPOSED_I1",
+  "expected_http_status": 200,
+  "headers": {
+    "Content-Type": "application/json",
+    "X-Service-Token": "local-dev-token"
+  },
+  "request": {
+    "schema_version": 1,
+    "run_id": "r-s7-01",
+    "step_id": "s5",
+    "trace_id": "t-s7-005",
+    "message": "Оплати ООО Ромашка 1 500 BYN за услуги",
+    "history": [
+      {
+        "role": "user",
+        "content": "Оплати ООО Ромашка 1 500 BYN за услуги",
+        "step_id": "s1"
+      }
+    ],
+    "observations": [
+      {
+        "id": "obs1",
+        "kind": "policy_refusal",
+        "source": "bank",
+        "rejection": {
+          "rule_id": "POL-003",
+          "rule_version": "v1",
+          "severity": "block",
+          "reason": "Недостаточно доступных средств на счёте",
+          "available_amount": "800.00",
+          "requested_amount": "1500.00",
+          "deficit_amount": "700.00",
+          "currency": "BYN"
+        }
+      },
+      {
+        "id": "obs2",
+        "kind": "rules_found",
+        "source": "knowledge",
+        "rules": [
+          {
+            "rule_id": "POL-003",
+            "version": "v1",
+            "title": "Проверка достаточности средств",
+            "excerpt": "Платёж блокируется, если доступный остаток меньше суммы платежа и комиссии.",
+            "source": "Регламент СДБО §3.3"
+          }
+        ]
+      }
+    ],
+    "allowed_actions": [
+      "answer"
+    ]
+  },
+  "expected_response": {
+    "step_id": "s5",
+    "action": "answer",
+    "arguments": {
+      "text": "Черновик платежа на 1500.00 BYN не создан: по правилу POL-003 доступно 800.00 BYN, не хватает 700.00 BYN.",
+      "sources": [
+        "obs1",
+        "obs2",
+        "POL-003"
+      ],
+      "assumptions": [],
+      "next_step": "Уменьшите сумму до 800.00 BYN или пополните счёт на 700.00 BYN."
+    },
+    "evidence": [
+      "obs1",
+      "obs2"
+    ]
+  }
+}

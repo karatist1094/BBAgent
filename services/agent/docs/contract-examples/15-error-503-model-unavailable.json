@@ -1,0 +1,48 @@
+{
+  "id": "15-error-503-model-unavailable",
+  "title": "Unavailable LLM provider returns 503 model_unavailable with retryable=true",
+  "contract_status": "PROPOSED_I1",
+  "expected_http_status": 503,
+  "headers": {
+    "Content-Type": "application/json",
+    "X-Service-Token": "local-dev-token"
+  },
+  "request": {
+    "schema_version": 1,
+    "run_id": "r1",
+    "step_id": "s2",
+    "trace_id": "t-503-1",
+    "message": "Заплати Агро 300 BYN",
+    "history": [],
+    "observations": [
+      {
+        "id": "obs1",
+        "candidates": [
+          {
+            "id": "c1",
+            "name": "Агро-Плюс"
+          },
+          {
+            "id": "c2",
+            "name": "Агро Сервис"
+          }
+        ]
+      }
+    ],
+    "allowed_actions": [
+      "clarify",
+      "answer"
+    ]
+  },
+  "simulation": {
+    "type": "model_unavailable"
+  },
+  "expected_response": {
+    "code": "model_unavailable",
+    "message": "LLM provider is unavailable",
+    "trace_id": "t-503-1",
+    "step_id": "s2",
+    "retryable": true,
+    "details": []
+  }
+}

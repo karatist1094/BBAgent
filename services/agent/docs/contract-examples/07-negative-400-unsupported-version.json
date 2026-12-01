@@ -1,0 +1,36 @@
+{
+  "id": "07-negative-400-unsupported-version",
+  "title": "Unsupported schema_version 2 returns 400 unsupported_schema_version",
+  "contract_status": "PROPOSED_I1",
+  "expected_http_status": 400,
+  "headers": {
+    "Content-Type": "application/json",
+    "X-Service-Token": "local-dev-token"
+  },
+  "request": {
+    "schema_version": 2,
+    "run_id": "r1",
+    "step_id": "s2",
+    "trace_id": "t-ver-2",
+    "message": "Сколько у меня денег?",
+    "history": [],
+    "observations": [],
+    "allowed_actions": [
+      "bank_read",
+      "answer"
+    ]
+  },
+  "expected_response": {
+    "code": "unsupported_schema_version",
+    "message": "Unsupported schema_version: 2; supported version is 1",
+    "trace_id": "t-ver-2",
+    "step_id": "s2",
+    "retryable": false,
+    "details": [
+      {
+        "field": "schema_version",
+        "reason": "must equal 1"
+      }
+    ]
+  }
+}
