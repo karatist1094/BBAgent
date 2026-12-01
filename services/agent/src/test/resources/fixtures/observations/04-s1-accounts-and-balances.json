@@ -1,0 +1,152 @@
+{
+  "fixture_id": "04-s1-accounts-and-balances",
+  "scenario": "S1",
+  "status": "SYNTHETIC",
+  "awaiting_inputs": [
+    "I3"
+  ],
+  "confirmed_sources": [
+    "TEAM_SPEC.md (S1 balance query, multi-currency separation, 3000.00 BYN day-1 seed)"
+  ],
+  "purpose": "Synthetic BankResult for accounts and current multi-currency balances (BYN and USD separated)",
+  "expected_links": {
+    "observation_ids": [
+      "obs_acc_1",
+      "obs_bal_1"
+    ],
+    "entity_ids": {
+      "account_ids": [
+        "acc_byn_01",
+        "acc_usd_01"
+      ],
+      "command_ids": [
+        "cmd_list_acc_s1_01",
+        "cmd_get_bal_s1_02"
+      ]
+    }
+  },
+  "upstream_event": {
+    "event_id": "evt_bank_s1_bal_01",
+    "type": "BankResult",
+    "schema_version": 1,
+    "run_id": "run_s1_01",
+    "trace_id": "tr_s1_001",
+    "causation_id": "cmd_get_bal_s1_02",
+    "timestamp": "2026-12-01T12:10:00+03:00",
+    "payload": {
+      "command_id": "cmd_get_bal_s1_02",
+      "operation": "Balance",
+      "status": "OK",
+      "accounts": [
+        {
+          "account_id": "acc_byn_01",
+          "iban": "BY00TEST00000000000000000001",
+          "currency": "BYN",
+          "balance": "3000.00",
+          "available": "3000.00"
+        },
+        {
+          "account_id": "acc_usd_01",
+          "iban": "BY00TEST00000000000000000002",
+          "currency": "USD",
+          "balance": "500.00",
+          "available": "500.00"
+        }
+      ]
+    }
+  },
+  "observations": [
+    {
+      "id": "obs_acc_1",
+      "kind": "accounts",
+      "source": "bank",
+      "command_id": "cmd_list_acc_s1_01",
+      "accounts": [
+        {
+          "account_id": "acc_byn_01",
+          "iban": "BY00TEST00000000000000000001",
+          "currency": "BYN",
+          "balance": "3000.00",
+          "available": "3000.00"
+        },
+        {
+          "account_id": "acc_usd_01",
+          "iban": "BY00TEST00000000000000000002",
+          "currency": "USD",
+          "balance": "500.00",
+          "available": "500.00"
+        }
+      ]
+    },
+    {
+      "id": "obs_bal_1",
+      "kind": "balance",
+      "source": "bank",
+      "command_id": "cmd_get_bal_s1_02",
+      "balance": {
+        "account_id": "acc_byn_01",
+        "currency": "BYN",
+        "balance": "3000.00",
+        "available": "3000.00",
+        "reserved": "0.00",
+        "as_of": "2026-12-01"
+      }
+    }
+  ],
+  "step_request": {
+    "schema_version": 1,
+    "run_id": "run_s1_01",
+    "step_id": "step_s1_03",
+    "trace_id": "tr_s1_001",
+    "message": "Сколько у меня сейчас денег?",
+    "history": [
+      {
+        "role": "user",
+        "content": "Сколько у меня сейчас денег?",
+        "step_id": "step_s1_01"
+      }
+    ],
+    "observations": [
+      {
+        "id": "obs_acc_1",
+        "kind": "accounts",
+        "source": "bank",
+        "command_id": "cmd_list_acc_s1_01",
+        "accounts": [
+          {
+            "account_id": "acc_byn_01",
+            "iban": "BY00TEST00000000000000000001",
+            "currency": "BYN",
+            "balance": "3000.00",
+            "available": "3000.00"
+          },
+          {
+            "account_id": "acc_usd_01",
+            "iban": "BY00TEST00000000000000000002",
+            "currency": "USD",
+            "balance": "500.00",
+            "available": "500.00"
+          }
+        ]
+      },
+      {
+        "id": "obs_bal_1",
+        "kind": "balance",
+        "source": "bank",
+        "command_id": "cmd_get_bal_s1_02",
+        "balance": {
+          "account_id": "acc_byn_01",
+          "currency": "BYN",
+          "balance": "3000.00",
+          "available": "3000.00",
+          "reserved": "0.00",
+          "as_of": "2026-12-01"
+        }
+      }
+    ],
+    "allowed_actions": [
+      "answer",
+      "bank_read"
+    ]
+  }
+}

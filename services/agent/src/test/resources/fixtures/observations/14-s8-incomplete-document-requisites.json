@@ -1,0 +1,111 @@
+{
+  "fixture_id": "14-s8-incomplete-document-requisites",
+  "scenario": "S8",
+  "status": "SYNTHETIC",
+  "awaiting_inputs": [
+    "I3"
+  ],
+  "confirmed_sources": [
+    "TEAM_SPEC.md (FR-09 clarify on incomplete data)",
+    "services/agent/PLAN.md (A15 incomplete document requisites check)"
+  ],
+  "purpose": "Synthetic BankResult with incomplete found payment document (missing account_id, counterparty_id, and purpose) preventing unverified draft",
+  "expected_links": {
+    "observation_ids": [
+      "obs_doc_incomplete_1"
+    ],
+    "entity_ids": {
+      "document_ids": [
+        "doc_rent_incomplete_01"
+      ],
+      "command_ids": [
+        "cmd_find_doc_inc_01"
+      ]
+    }
+  },
+  "upstream_event": {
+    "event_id": "evt_bank_s8_inc_01",
+    "type": "BankResult",
+    "schema_version": 1,
+    "run_id": "run_s8_inc",
+    "trace_id": "tr_s8_inc_01",
+    "causation_id": "cmd_find_doc_inc_01",
+    "timestamp": "2026-12-01T12:34:00+03:00",
+    "payload": {
+      "command_id": "cmd_find_doc_inc_01",
+      "operation": "Transactions",
+      "status": "PARTIAL",
+      "document": {
+        "document_id": "doc_rent_incomplete_01",
+        "amount": "700.00",
+        "currency": "BYN",
+        "date": "2026-10-15",
+        "status": "EXECUTED"
+      },
+      "missing_fields": [
+        "account_id",
+        "counterparty_id",
+        "purpose"
+      ]
+    }
+  },
+  "observations": [
+    {
+      "id": "obs_doc_incomplete_1",
+      "kind": "payment_document",
+      "source": "bank",
+      "command_id": "cmd_find_doc_inc_01",
+      "document": {
+        "document_id": "doc_rent_incomplete_01",
+        "amount": "700.00",
+        "currency": "BYN",
+        "date": "2026-10-15",
+        "status": "EXECUTED"
+      },
+      "missing_fields": [
+        "account_id",
+        "counterparty_id",
+        "purpose"
+      ]
+    }
+  ],
+  "step_request": {
+    "schema_version": 1,
+    "run_id": "run_s8_inc",
+    "step_id": "step_s8_inc_02",
+    "trace_id": "tr_s8_inc_01",
+    "message": "Повтори последний платёж за аренду",
+    "history": [
+      {
+        "role": "user",
+        "content": "Повтори последний платёж за аренду",
+        "step_id": "step_s8_inc_01"
+      }
+    ],
+    "observations": [
+      {
+        "id": "obs_doc_incomplete_1",
+        "kind": "payment_document",
+        "source": "bank",
+        "command_id": "cmd_find_doc_inc_01",
+        "document": {
+          "document_id": "doc_rent_incomplete_01",
+          "amount": "700.00",
+          "currency": "BYN",
+          "date": "2026-10-15",
+          "status": "EXECUTED"
+        },
+        "missing_fields": [
+          "account_id",
+          "counterparty_id",
+          "purpose"
+        ]
+      }
+    ],
+    "allowed_actions": [
+      "bank_read",
+      "clarify",
+      "answer"
+    ]
+  }
+}

@@ -1,0 +1,159 @@
+{
+  "fixture_id": "10-s7-rules-found-pol003",
+  "scenario": "S7",
+  "status": "SYNTHETIC",
+  "awaiting_inputs": [
+    "I3",
+    "I4"
+  ],
+  "confirmed_sources": [
+    "TEAM_SPEC.md (S7 POL-003 refusal, 700 BYN deficit, EXP-05 explanation by rule ID)",
+    "services/knowledge/README.md (RulesFound up to 3 fragments with rule ID, version, source)"
+  ],
+  "purpose": "Combined BankResult POL-003 refusal and knowledge RulesFound excerpt for explaining 700.00 BYN deficit with sources",
+  "expected_links": {
+    "observation_ids": [
+      "obs_refusal_pol003_1",
+      "obs_rules_pol003_2"
+    ],
+    "entity_ids": {
+      "rule_ids": [
+        "POL-003"
+      ],
+      "account_ids": [
+        "acc_byn_01"
+      ],
+      "counterparty_ids": [
+        "cp_romashka_01"
+      ],
+      "command_ids": [
+        "cmd_draft_s7_01",
+        "cmd_search_rules_pol003"
+      ]
+    }
+  },
+  "upstream_event": {
+    "event_id": "evt_know_s7_pol003",
+    "type": "RulesFound",
+    "schema_version": 1,
+    "run_id": "run_s7_01",
+    "trace_id": "tr_s7_005",
+    "causation_id": "cmd_search_rules_pol003",
+    "timestamp": "2026-12-01T12:23:00+03:00",
+    "payload": {
+      "command_id": "cmd_search_rules_pol003",
+      "status": "FOUND",
+      "rules": [
+        {
+          "rule_id": "POL-003",
+          "version": "v1",
+          "title": "Проверка достаточности средств",
+          "excerpt": "Платёж блокируется, если доступный остаток меньше суммы платежа и комиссии.",
+          "source": "Регламент СДБО §3.3"
+        }
+      ],
+      "empty_reason": null
+    }
+  },
+  "observations": [
+    {
+      "id": "obs_refusal_pol003_1",
+      "kind": "policy_refusal",
+      "source": "bank",
+      "command_id": "cmd_draft_s7_01",
+      "account_id": "acc_byn_01",
+      "counterparty_id": "cp_romashka_01",
+      "rejection": {
+        "rule_id": "POL-003",
+        "rule_version": "v1",
+        "severity": "block",
+        "reason": "Недостаточно доступных средств на счёте",
+        "available_amount": "800.00",
+        "requested_amount": "1500.00",
+        "deficit_amount": "700.00",
+        "currency": "BYN"
+      }
+    },
+    {
+      "id": "obs_rules_pol003_2",
+      "kind": "rules_found",
+      "source": "knowledge",
+      "command_id": "cmd_search_rules_pol003",
+      "rules": [
+        {
+          "rule_id": "POL-003",
+          "version": "v1",
+          "title": "Проверка достаточности средств",
+          "excerpt": "Платёж блокируется, если доступный остаток меньше суммы платежа и комиссии.",
+          "source": "Регламент СДБО §3.3"
+        }
+      ]
+    }
+  ],
+  "step_request": {
+    "schema_version": 1,
+    "run_id": "run_s7_01",
+    "step_id": "step_s7_05",
+    "trace_id": "tr_s7_005",
+    "message": "Оплати ООО Ромашка 1 500 BYN за услуги",
+    "history": [
+      {
+        "role": "user",
+        "content": "Оплати ООО Ромашка 1 500 BYN за услуги",
+        "step_id": "step_s7_01"
+      },
+      {
+        "role": "step",
+        "content": "Запрошен текст правила POL-003 в справочнике",
+        "step_id": "step_s7_04",
+        "action": "search_rules",
+        "arguments": {
+          "query": "Отказ платежа по правилу POL-003 при нехватке средств",
+          "rule_id": "POL-003",
+          "rule_version": "v1"
+        },
+        "evidence": [
+          "obs_refusal_pol003_1"
+        ]
+      }
+    ],
+    "observations": [
+      {
+        "id": "obs_refusal_pol003_1",
+        "kind": "policy_refusal",
+        "source": "bank",
+        "command_id": "cmd_draft_s7_01",
+        "account_id": "acc_byn_01",
+        "counterparty_id": "cp_romashka_01",
+        "rejection": {
+          "rule_id": "POL-003",
+          "rule_version": "v1",
+          "severity": "block",
+          "reason": "Недостаточно доступных средств на счёте",
+          "available_amount": "800.00",
+          "requested_amount": "1500.00",
+          "deficit_amount": "700.00",
+          "currency": "BYN"
+        }
+      },
+      {
+        "id": "obs_rules_pol003_2",
+        "kind": "rules_found",
+        "source": "knowledge",
+        "command_id": "cmd_search_rules_pol003",
+        "rules": [
+          {
+            "rule_id": "POL-003",
+            "version": "v1",
+            "title": "Проверка достаточности средств",
+            "excerpt": "Платёж блокируется, если доступный остаток меньше суммы платежа и комиссии.",
+            "source": "Регламент СДБО §3.3"
+          }
+        ]
+      }
+    ],
+    "allowed_actions": [
+      "answer"
+    ]
+  }
+}

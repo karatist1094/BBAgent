@@ -1,0 +1,127 @@
+{
+  "fixture_id": "08-s7-deficit-800-available",
+  "scenario": "S7",
+  "status": "SYNTHETIC",
+  "awaiting_inputs": [
+    "I3"
+  ],
+  "confirmed_sources": [
+    "TEAM_SPEC.md (S7 800 BYN available vs 1500 BYN requested -> 700 BYN deficit)",
+    "services/bank/README.md (S7 at 800 BYN available)"
+  ],
+  "purpose": "Synthetic BankResult balance observation showing 800.00 BYN available for S7 1500.00 BYN payment (700.00 BYN deficit)",
+  "expected_links": {
+    "observation_ids": [
+      "obs_cp_s7_1",
+      "obs_bal_s7_2"
+    ],
+    "entity_ids": {
+      "candidate_ids": [
+        "cp_romashka_01"
+      ],
+      "account_ids": [
+        "acc_byn_01"
+      ],
+      "command_ids": [
+        "cmd_bal_s7_800"
+      ]
+    }
+  },
+  "upstream_event": {
+    "event_id": "evt_bank_s7_bal_01",
+    "type": "BankResult",
+    "schema_version": 1,
+    "run_id": "run_s7_01",
+    "trace_id": "tr_s7_001",
+    "causation_id": "cmd_bal_s7_800",
+    "timestamp": "2026-12-01T12:20:00+03:00",
+    "payload": {
+      "command_id": "cmd_bal_s7_800",
+      "operation": "Balance",
+      "status": "OK",
+      "account_id": "acc_byn_01",
+      "currency": "BYN",
+      "balance": "800.00",
+      "available": "800.00",
+      "reserved": "0.00"
+    }
+  },
+  "observations": [
+    {
+      "id": "obs_cp_s7_1",
+      "kind": "counterparty_candidates",
+      "source": "bank",
+      "candidates": [
+        {
+          "id": "cp_romashka_01",
+          "name": "ООО Ромашка",
+          "unp": "190000001",
+          "iban": "BY00TEST00000000000000000101",
+          "is_known": true
+        }
+      ]
+    },
+    {
+      "id": "obs_bal_s7_2",
+      "kind": "balance",
+      "source": "bank",
+      "command_id": "cmd_bal_s7_800",
+      "balance": {
+        "account_id": "acc_byn_01",
+        "currency": "BYN",
+        "balance": "800.00",
+        "available": "800.00",
+        "reserved": "0.00",
+        "as_of": "2026-12-01"
+      }
+    }
+  ],
+  "step_request": {
+    "schema_version": 1,
+    "run_id": "run_s7_01",
+    "step_id": "step_s7_03",
+    "trace_id": "tr_s7_001",
+    "message": "Оплати ООО Ромашка 1 500 BYN за услуги",
+    "history": [
+      {
+        "role": "user",
+        "content": "Оплати ООО Ромашка 1 500 BYN за услуги",
+        "step_id": "step_s7_01"
+      }
+    ],
+    "observations": [
+      {
+        "id": "obs_cp_s7_1",
+        "kind": "counterparty_candidates",
+        "source": "bank",
+        "candidates": [
+          {
+            "id": "cp_romashka_01",
+            "name": "ООО Ромашка",
+            "unp": "190000001",
+            "iban": "BY00TEST00000000000000000101",
+            "is_known": true
+          }
+        ]
+      },
+      {
+        "id": "obs_bal_s7_2",
+        "kind": "balance",
+        "source": "bank",
+        "command_id": "cmd_bal_s7_800",
+        "balance": {
+          "account_id": "acc_byn_01",
+          "currency": "BYN",
+          "balance": "800.00",
+          "available": "800.00",
+          "reserved": "0.00",
+          "as_of": "2026-12-01"
+        }
+      }
+    ],
+    "allowed_actions": [
+      "draft",
+      "answer"
+    ]
+  }
+}

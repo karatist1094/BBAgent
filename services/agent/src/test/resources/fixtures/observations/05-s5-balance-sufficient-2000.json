@@ -1,0 +1,129 @@
+{
+  "fixture_id": "05-s5-balance-sufficient-2000",
+  "scenario": "S5",
+  "status": "SYNTHETIC",
+  "awaiting_inputs": [
+    "I3",
+    "I7"
+  ],
+  "confirmed_sources": [
+    "TEAM_SPEC.md (S5 branch 2000 BYN available, 1500 BYN payment, 500 BYN minimum reserve, zero fee)"
+  ],
+  "purpose": "Synthetic BankResult for S5 positive branch where 2000.00 BYN balance leaves exact 500.00 BYN reserve after 1500.00 BYN draft",
+  "expected_links": {
+    "observation_ids": [
+      "obs_cp_s5_1",
+      "obs_bal_s5_2"
+    ],
+    "entity_ids": {
+      "candidate_ids": [
+        "cp_romashka_01"
+      ],
+      "account_ids": [
+        "acc_byn_01"
+      ],
+      "command_ids": [
+        "cmd_bal_s5_2000"
+      ]
+    }
+  },
+  "upstream_event": {
+    "event_id": "evt_bank_s5_2000",
+    "type": "BankResult",
+    "schema_version": 1,
+    "run_id": "run_s5_ok",
+    "trace_id": "tr_s5_2000",
+    "causation_id": "cmd_bal_s5_2000",
+    "timestamp": "2026-12-01T12:15:00+03:00",
+    "payload": {
+      "command_id": "cmd_bal_s5_2000",
+      "operation": "Balance",
+      "status": "OK",
+      "account_id": "acc_byn_01",
+      "currency": "BYN",
+      "balance": "2000.00",
+      "available": "2000.00",
+      "fee": "0.00"
+    }
+  },
+  "observations": [
+    {
+      "id": "obs_cp_s5_1",
+      "kind": "counterparty_candidates",
+      "source": "bank",
+      "candidates": [
+        {
+          "id": "cp_romashka_01",
+          "name": "ООО Ромашка",
+          "unp": "190000001",
+          "iban": "BY00TEST00000000000000000101",
+          "is_known": true
+        }
+      ]
+    },
+    {
+      "id": "obs_bal_s5_2",
+      "kind": "balance",
+      "source": "bank",
+      "command_id": "cmd_bal_s5_2000",
+      "balance": {
+        "account_id": "acc_byn_01",
+        "currency": "BYN",
+        "balance": "2000.00",
+        "available": "2000.00",
+        "reserved": "0.00",
+        "as_of": "2026-12-01"
+      },
+      "fee_estimate": "0.00"
+    }
+  ],
+  "step_request": {
+    "schema_version": 1,
+    "run_id": "run_s5_ok",
+    "step_id": "step_s5_ok_03",
+    "trace_id": "tr_s5_2000",
+    "message": "Подготовь платёж ООО Ромашка за аренду на 1 500 BYN, если останется минимум 500 BYN",
+    "history": [
+      {
+        "role": "user",
+        "content": "Подготовь платёж ООО Ромашка за аренду на 1 500 BYN, если останется минимум 500 BYN",
+        "step_id": "step_s5_ok_01"
+      }
+    ],
+    "observations": [
+      {
+        "id": "obs_cp_s5_1",
+        "kind": "counterparty_candidates",
+        "source": "bank",
+        "candidates": [
+          {
+            "id": "cp_romashka_01",
+            "name": "ООО Ромашка",
+            "unp": "190000001",
+            "iban": "BY00TEST00000000000000000101",
+            "is_known": true
+          }
+        ]
+      },
+      {
+        "id": "obs_bal_s5_2",
+        "kind": "balance",
+        "source": "bank",
+        "command_id": "cmd_bal_s5_2000",
+        "balance": {
+          "account_id": "acc_byn_01",
+          "currency": "BYN",
+          "balance": "2000.00",
+          "available": "2000.00",
+          "reserved": "0.00",
+          "as_of": "2026-12-01"
+        },
+        "fee_estimate": "0.00"
+      }
+    ],
+    "allowed_actions": [
+      "draft",
+      "answer"
+    ]
+  }
+}

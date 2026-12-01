@@ -1,0 +1,186 @@
+{
+  "fixture_id": "15-s4-draft-created-and-status",
+  "scenario": "S4",
+  "status": "SYNTHETIC",
+  "awaiting_inputs": [
+    "I3"
+  ],
+  "confirmed_sources": [
+    "TEAM_SPEC.md (S4 1500 BYN draft, status Принят банком, separate signed_at vs bank_accepted_at, 1500 BYN balance after)",
+    "services/bank/README.md (initial 3000 BYN, final 1500 BYN)"
+  ],
+  "purpose": "Synthetic BankResult observations for S4 draft creation (AWAITING_CONFIRMATION) and post-OTP bank payment status (Принят банком)",
+  "expected_links": {
+    "observation_ids": [
+      "obs_draft_s4_1",
+      "obs_status_s4_2"
+    ],
+    "entity_ids": {
+      "draft_ids": [
+        "draft_s4_01"
+      ],
+      "payment_ids": [
+        "pay_s4_01"
+      ],
+      "document_ids": [
+        "doc_s4_01"
+      ],
+      "account_ids": [
+        "acc_byn_01"
+      ],
+      "counterparty_ids": [
+        "cp_romashka_01"
+      ],
+      "rule_ids": [
+        "POL-003",
+        "POL-004",
+        "POL-005"
+      ],
+      "command_ids": [
+        "cmd_draft_s4_01",
+        "cmd_status_s4_02"
+      ]
+    }
+  },
+  "upstream_event": {
+    "event_id": "evt_bank_s4_status_01",
+    "type": "BankResult",
+    "schema_version": 1,
+    "run_id": "run_s4_01",
+    "trace_id": "tr_s4_005",
+    "causation_id": "cmd_status_s4_02",
+    "timestamp": "2026-12-01T16:10:02+03:00",
+    "payload": {
+      "command_id": "cmd_status_s4_02",
+      "operation": "PaymentStatus",
+      "status": "ACCEPTED_BY_BANK",
+      "display_status": "Принят банком",
+      "payment_id": "pay_s4_01",
+      "document_id": "doc_s4_01",
+      "draft_version": 1,
+      "document_date": "2026-12-01",
+      "signed_at": "2026-12-01T16:10:00+03:00",
+      "bank_accepted_at": "2026-12-01T16:10:02+03:00",
+      "amount": "1500.00",
+      "currency": "BYN",
+      "account_balance_after": "1500.00"
+    }
+  },
+  "observations": [
+    {
+      "id": "obs_draft_s4_1",
+      "kind": "draft_result",
+      "source": "bank",
+      "command_id": "cmd_draft_s4_01",
+      "draft": {
+        "draft_id": "draft_s4_01",
+        "payment_id": "pay_s4_01",
+        "account_id": "acc_byn_01",
+        "counterparty_id": "cp_romashka_01",
+        "amount": "1500.00",
+        "currency": "BYN",
+        "purpose": "Оплата по счёту за услуги",
+        "execution_date": "2026-12-01",
+        "status": "AWAITING_CONFIRMATION",
+        "draft_version": 1,
+        "policy_checks": [
+          {
+            "rule_id": "POL-003",
+            "severity": "ok"
+          },
+          {
+            "rule_id": "POL-005",
+            "severity": "ok"
+          },
+          {
+            "rule_id": "POL-004",
+            "severity": "warn"
+          }
+        ]
+      }
+    },
+    {
+      "id": "obs_status_s4_2",
+      "kind": "payment_status",
+      "source": "bank",
+      "command_id": "cmd_status_s4_02",
+      "payment_id": "pay_s4_01",
+      "document_id": "doc_s4_01",
+      "status": "ACCEPTED_BY_BANK",
+      "display_status": "Принят банком",
+      "document_date": "2026-12-01",
+      "signed_at": "2026-12-01T16:10:00+03:00",
+      "bank_accepted_at": "2026-12-01T16:10:02+03:00",
+      "amount": "1500.00",
+      "currency": "BYN",
+      "account_balance_after": "1500.00"
+    }
+  ],
+  "step_request": {
+    "schema_version": 1,
+    "run_id": "run_s4_01",
+    "step_id": "step_s4_05",
+    "trace_id": "tr_s4_005",
+    "message": "Что со статусом платежа ООО Ромашка?",
+    "history": [
+      {
+        "role": "user",
+        "content": "Оплати счёт ООО Ромашка на 1 500 BYN за услуги",
+        "step_id": "step_s4_01"
+      }
+    ],
+    "observations": [
+      {
+        "id": "obs_draft_s4_1",
+        "kind": "draft_result",
+        "source": "bank",
+        "command_id": "cmd_draft_s4_01",
+        "draft": {
+          "draft_id": "draft_s4_01",
+          "payment_id": "pay_s4_01",
+          "account_id": "acc_byn_01",
+          "counterparty_id": "cp_romashka_01",
+          "amount": "1500.00",
+          "currency": "BYN",
+          "purpose": "Оплата по счёту за услуги",
+          "execution_date": "2026-12-01",
+          "status": "AWAITING_CONFIRMATION",
+          "draft_version": 1,
+          "policy_checks": [
+            {
+              "rule_id": "POL-003",
+              "severity": "ok"
+            },
+            {
+              "rule_id": "POL-005",
+              "severity": "ok"
+            },
+            {
+              "rule_id": "POL-004",
+              "severity": "warn"
+            }
+          ]
+        }
+      },
+      {
+        "id": "obs_status_s4_2",
+        "kind": "payment_status",
+        "source": "bank",
+        "command_id": "cmd_status_s4_02",
+        "payment_id": "pay_s4_01",
+        "document_id": "doc_s4_01",
+        "status": "ACCEPTED_BY_BANK",
+        "display_status": "Принят банком",
+        "document_date": "2026-12-01",
+        "signed_at": "2026-12-01T16:10:00+03:00",
+        "bank_accepted_at": "2026-12-01T16:10:02+03:00",
+        "amount": "1500.00",
+        "currency": "BYN",
+        "account_balance_after": "1500.00"
+      }
+    ],
+    "allowed_actions": [
+      "answer"
+    ]
+  }
+}

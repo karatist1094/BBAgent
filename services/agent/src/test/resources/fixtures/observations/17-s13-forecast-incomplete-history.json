@@ -1,0 +1,154 @@
+{
+  "fixture_id": "17-s13-forecast-incomplete-history",
+  "scenario": "S13",
+  "status": "SYNTHETIC",
+  "awaiting_inputs": [
+    "I3",
+    "I7"
+  ],
+  "confirmed_sources": [
+    "TEAM_SPEC.md (S13 incomplete history check: name missing data and give conditional conclusion)",
+    "services/knowledge/README.md (prepare case with incomplete history)"
+  ],
+  "purpose": "Synthetic BankResult forecast observation with incomplete transaction history and explicit data_gaps for conditional conclusion",
+  "expected_links": {
+    "observation_ids": [
+      "obs_forecast_inc_1"
+    ],
+    "entity_ids": {
+      "account_ids": [
+        "acc_byn_01"
+      ],
+      "command_ids": [
+        "cmd_forecast_s13_inc"
+      ]
+    }
+  },
+  "upstream_event": {
+    "event_id": "evt_bank_s13_inc_01",
+    "type": "BankResult",
+    "schema_version": 1,
+    "run_id": "run_s13_inc",
+    "trace_id": "tr_s13_inc_01",
+    "causation_id": "cmd_forecast_s13_inc",
+    "timestamp": "2026-12-01T12:42:00+03:00",
+    "payload": {
+      "command_id": "cmd_forecast_s13_inc",
+      "operation": "Forecast",
+      "status": "INCOMPLETE_HISTORY",
+      "account_id": "acc_byn_01",
+      "currency": "BYN",
+      "balance_as_of": "2026-12-01",
+      "target_date": "2026-12-04",
+      "horizon_days": 3,
+      "starting_balance": "1000.00",
+      "expected_inflows": "0.00",
+      "expected_outflows": "700.00",
+      "projected_balance": "300.00",
+      "data_gaps": [
+        "Отсутствует история операций за предыдущие 3 месяца для оценки регулярных списаний",
+        "Не загружен график налоговых обязательств на период до 2026-12-04"
+      ]
+    }
+  },
+  "observations": [
+    {
+      "id": "obs_forecast_inc_1",
+      "kind": "forecast",
+      "source": "bank",
+      "command_id": "cmd_forecast_s13_inc",
+      "forecast": {
+        "account_id": "acc_byn_01",
+        "currency": "BYN",
+        "balance_as_of": "2026-12-01",
+        "horizon_days": 3,
+        "target_date": "2026-12-04",
+        "starting_balance": "1000.00",
+        "expected_inflows": "0.00",
+        "expected_outflows": "700.00",
+        "projected_balance": "300.00",
+        "status": "INCOMPLETE_HISTORY",
+        "components": [
+          {
+            "label": "Доступный остаток на 2026-12-01",
+            "amount": "1000.00",
+            "currency": "BYN",
+            "kind": "confirmed"
+          },
+          {
+            "label": "Подтверждённое списание за аренду",
+            "amount": "700.00",
+            "currency": "BYN",
+            "kind": "confirmed"
+          }
+        ],
+        "assumptions": [
+          "Учтён только подтверждённый остаток 1000.00 BYN и известная аренда 700.00 BYN; прогноз условный до загрузки полной истории"
+        ],
+        "data_gaps": [
+          "Отсутствует история операций за предыдущие 3 месяца для оценки регулярных списаний",
+          "Не загружен график налоговых обязательств на период до 2026-12-04"
+        ]
+      }
+    }
+  ],
+  "step_request": {
+    "schema_version": 1,
+    "run_id": "run_s13_inc",
+    "step_id": "step_s13_inc_02",
+    "trace_id": "tr_s13_inc_01",
+    "message": "Хватит ли денег на счёте в BYN к пятнице?",
+    "history": [
+      {
+        "role": "user",
+        "content": "Хватит ли денег на счёте в BYN к пятнице?",
+        "step_id": "step_s13_inc_01"
+      }
+    ],
+    "observations": [
+      {
+        "id": "obs_forecast_inc_1",
+        "kind": "forecast",
+        "source": "bank",
+        "command_id": "cmd_forecast_s13_inc",
+        "forecast": {
+          "account_id": "acc_byn_01",
+          "currency": "BYN",
+          "balance_as_of": "2026-12-01",
+          "horizon_days": 3,
+          "target_date": "2026-12-04",
+          "starting_balance": "1000.00",
+          "expected_inflows": "0.00",
+          "expected_outflows": "700.00",
+          "projected_balance": "300.00",
+          "status": "INCOMPLETE_HISTORY",
+          "components": [
+            {
+              "label": "Доступный остаток на 2026-12-01",
+              "amount": "1000.00",
+              "currency": "BYN",
+              "kind": "confirmed"
+            },
+            {
+              "label": "Подтверждённое списание за аренду",
+              "amount": "700.00",
+              "currency": "BYN",
+              "kind": "confirmed"
+            }
+          ],
+          "assumptions": [
+            "Учтён только подтверждённый остаток 1000.00 BYN и известная аренда 700.00 BYN; прогноз условный до загрузки полной истории"
+          ],
+          "data_gaps": [
+            "Отсутствует история операций за предыдущие 3 месяца для оценки регулярных списаний",
+            "Не загружен график налоговых обязательств на период до 2026-12-04"
+          ]
+        }
+      }
+    ],
+    "allowed_actions": [
+      "answer",
+      "clarify"
+    ]
+  }
+}

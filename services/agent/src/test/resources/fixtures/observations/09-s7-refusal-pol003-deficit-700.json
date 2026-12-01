@@ -1,0 +1,117 @@
+{
+  "fixture_id": "09-s7-refusal-pol003-deficit-700",
+  "scenario": "S7",
+  "status": "SYNTHETIC",
+  "awaiting_inputs": [
+    "I3"
+  ],
+  "confirmed_sources": [
+    "TEAM_SPEC.md (S7 POL-003 block, 800 BYN available, 700 BYN deficit)"
+  ],
+  "purpose": "Synthetic BankResult policy refusal POL-003 with exact 700.00 BYN deficit before knowledge lookup",
+  "expected_links": {
+    "observation_ids": [
+      "obs_refusal_pol003_1"
+    ],
+    "entity_ids": {
+      "rule_ids": [
+        "POL-003"
+      ],
+      "account_ids": [
+        "acc_byn_01"
+      ],
+      "counterparty_ids": [
+        "cp_romashka_01"
+      ],
+      "command_ids": [
+        "cmd_draft_s7_01"
+      ]
+    }
+  },
+  "upstream_event": {
+    "event_id": "evt_bank_s7_pol003",
+    "type": "BankResult",
+    "schema_version": 1,
+    "run_id": "run_s7_01",
+    "trace_id": "tr_s7_004",
+    "causation_id": "cmd_draft_s7_01",
+    "timestamp": "2026-12-01T12:22:00+03:00",
+    "payload": {
+      "command_id": "cmd_draft_s7_01",
+      "operation": "CreateDraft",
+      "status": "REJECTED",
+      "account_id": "acc_byn_01",
+      "counterparty_id": "cp_romashka_01",
+      "requested_amount": "1500.00",
+      "available_amount": "800.00",
+      "deficit_amount": "700.00",
+      "currency": "BYN",
+      "rejection_reasons": [
+        {
+          "rule_id": "POL-003",
+          "rule_version": "v1",
+          "severity": "block",
+          "reason": "Недостаточно доступных средств на счёте"
+        }
+      ]
+    }
+  },
+  "observations": [
+    {
+      "id": "obs_refusal_pol003_1",
+      "kind": "policy_refusal",
+      "source": "bank",
+      "command_id": "cmd_draft_s7_01",
+      "account_id": "acc_byn_01",
+      "counterparty_id": "cp_romashka_01",
+      "rejection": {
+        "rule_id": "POL-003",
+        "rule_version": "v1",
+        "severity": "block",
+        "reason": "Недостаточно доступных средств на счёте",
+        "available_amount": "800.00",
+        "requested_amount": "1500.00",
+        "deficit_amount": "700.00",
+        "currency": "BYN"
+      }
+    }
+  ],
+  "step_request": {
+    "schema_version": 1,
+    "run_id": "run_s7_01",
+    "step_id": "step_s7_04",
+    "trace_id": "tr_s7_004",
+    "message": "Оплати ООО Ромашка 1 500 BYN за услуги",
+    "history": [
+      {
+        "role": "user",
+        "content": "Оплати ООО Ромашка 1 500 BYN за услуги",
+        "step_id": "step_s7_01"
+      }
+    ],
+    "observations": [
+      {
+        "id": "obs_refusal_pol003_1",
+        "kind": "policy_refusal",
+        "source": "bank",
+        "command_id": "cmd_draft_s7_01",
+        "account_id": "acc_byn_01",
+        "counterparty_id": "cp_romashka_01",
+        "rejection": {
+          "rule_id": "POL-003",
+          "rule_version": "v1",
+          "severity": "block",
+          "reason": "Недостаточно доступных средств на счёте",
+          "available_amount": "800.00",
+          "requested_amount": "1500.00",
+          "deficit_amount": "700.00",
+          "currency": "BYN"
+        }
+      }
+    ],
+    "allowed_actions": [
+      "search_rules",
+      "answer"
+    ]
+  }
+}
