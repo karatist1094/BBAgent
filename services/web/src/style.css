@@ -212,20 +212,26 @@ footer > .error { margin-bottom: 8px; }
 .composer textarea::placeholder { color: var(--on-surface-variant); }
 .composer button { display: grid; place-items: center; width: 48px; padding: 0; flex: none; }
 
+.session-screen {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  padding: 16px;
+}
 .login-box {
   display: grid;
   gap: 12px;
-  max-width: 340px;
-  margin: 24px auto;
+  width: min(100%, 340px);
   padding: 20px;
   border-radius: 16px;
   border: 1px solid var(--outline-variant);
   background: var(--surface-low);
   text-align: left;
 }
-.login-box h2 { margin: 0 0 4px; font-size: 1.05rem; }
+.login-box h1 { margin-bottom: 4px; font-size: 1.25rem; }
 .login-box label { display: grid; gap: 6px; font-size: 0.875rem; color: var(--on-surface-variant); }
 .login-box input {
+  min-width: 0;
   padding: 10px 12px;
   border-radius: 10px;
   border: 1px solid var(--outline);
