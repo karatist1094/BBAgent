@@ -1,5 +1,4 @@
 **
 !Dockerfile
-!target/
-target/**
-!target/agent.jar
+!pom.xml
+!src/

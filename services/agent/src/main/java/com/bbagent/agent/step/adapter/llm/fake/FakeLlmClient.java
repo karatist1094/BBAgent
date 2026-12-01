@@ -253,6 +253,13 @@ public class FakeLlmClient implements LlmClient {
         if (!strictMode && isReadmeAgroPrompt(prompt)) {
             return () -> buildOutput(README_AGRO_CLARIFY_JSON, "stop");
         }
+        if (!strictMode) {
+            Optional<String> scenarioResponse = FakeScenarioResolver.resolve(prompt);
+            if (scenarioResponse.isPresent()) {
+                String json = scenarioResponse.get();
+                return () -> buildOutput(json, "stop");
+            }
+        }
         throw new IllegalStateException(
                 "No scripted response configured in FakeLlmClient for stepId=" + prompt.metadata().stepId()
         );
