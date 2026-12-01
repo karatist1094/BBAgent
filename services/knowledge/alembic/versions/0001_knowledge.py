@@ -1,7 +1,6 @@
 """Initial PostgreSQL knowledge schema."""
 
 from alembic import op
-
 from knowledge.models import Base
 
 revision = "0001_knowledge"

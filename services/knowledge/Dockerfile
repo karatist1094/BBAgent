@@ -8,4 +8,5 @@ COPY alembic.ini ./
 COPY alembic ./alembic
 COPY src ./src
 COPY data ./data
-CMD ["sh", "-c", "alembic upgrade head && uvicorn knowledge.app:app --host 0.0.0.0 --port 8080"]
+EXPOSE 8080
+CMD ["sh", "-c", "python -m knowledge.wait_for_db && alembic upgrade head && python -m knowledge.seed_data && exec uvicorn knowledge.app:app --host 0.0.0.0 --port 8080"]

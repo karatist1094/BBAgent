@@ -11,7 +11,11 @@ def _model() -> Any | None:
     # Optional packages are imported only when a local model is explicitly configured.
     from sentence_transformers import SentenceTransformer
 
-    return SentenceTransformer(settings.embedding_model_path, local_files_only=True, trust_remote_code=False)
+    return SentenceTransformer(
+        settings.embedding_model_path,
+        local_files_only=True,
+        trust_remote_code=False,
+    )
 
 
 def embed_text(text: str) -> list[float] | None:
@@ -20,7 +24,12 @@ def embed_text(text: str) -> list[float] | None:
         return None
     import numpy as np
 
-    vector = model.encode(text, normalize_embeddings=True, convert_to_numpy=True, show_progress_bar=False)
+    vector = model.encode(
+        text,
+        normalize_embeddings=True,
+        convert_to_numpy=True,
+        show_progress_bar=False,
+    )
     if vector.shape != (384,):
         raise ValueError(f"Expected a 384-dimensional local embedding, got {vector.shape}")
     return np.asarray(vector, dtype=np.float32).tolist()

@@ -9,7 +9,9 @@ DATA_DIR = ROOT / "data"
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Reconcile organizer data without a database connection")
+    parser = argparse.ArgumentParser(
+        description="Reconcile organizer data without a database connection"
+    )
     parser.add_argument("--seed", type=Path, default=DATA_DIR / "organizer_synthetic_seed.json")
     parser.add_argument("--output", type=Path, default=DATA_DIR / "reconciliation_report.json")
     args = parser.parse_args()

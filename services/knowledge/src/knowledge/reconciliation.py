@@ -1,8 +1,25 @@
 import json
 from pathlib import Path
 
+REQUIRED_SEED_KEYS = (
+    "source",
+    "clients",
+    "accounts",
+    "balance_records",
+    "counterparties",
+    "client_counterparties",
+    "documents",
+)
+
 
 def build_reconciliation(seed: dict) -> dict:
+    """Build deterministic reconciliation findings from organizer synthetic seed data."""
+    if not isinstance(seed, dict):
+        raise ValueError("Seed payload must be a JSON object")
+    missing = [key for key in REQUIRED_SEED_KEYS if key not in seed]
+    if missing:
+        raise ValueError(f"Seed payload missing required keys: {', '.join(missing)}")
+
     account_rows = seed["accounts"]
     by_number: dict[str, list[int]] = {}
     for row in account_rows:
@@ -32,25 +49,38 @@ def build_reconciliation(seed: dict) -> dict:
         {
             "counterparty_id": counterparty_id,
             "records": [
-                {"source_key": row["source_key"], "name": row["name"], "unp": row.get("unp"), "account": row.get("account")}
+                {
+                    "source_key": row["source_key"],
+                    "name": row["name"],
+                    "unp": row.get("unp"),
+                    "account": row.get("account"),
+                }
                 for row in rows
             ],
         }
-        for counterparty_id, rows in sorted(counterparty_groups.items()) if len(rows) > 1
+        for counterparty_id, rows in sorted(counterparty_groups.items())
+        if len(rows) > 1
     ]
     account_pairs = {(row["client_id"], row["account_number"]) for row in account_rows}
     doc_accounts_missing = [
-        {"client_id": row["client_id"], "account_number": row["account_number"], "document_id": row["document_id"]}
+        {
+            "client_id": row["client_id"],
+            "account_number": row["account_number"],
+            "document_id": row["document_id"],
+        }
         for row in seed["documents"]
-        if row["account_number"] and (row["client_id"], row["account_number"]) not in account_pairs
+        if row.get("account_number")
+        and (row["client_id"], row["account_number"]) not in account_pairs
     ]
     dangling_counterparty_links = [
-        link for link in seed["client_counterparties"]
+        link
+        for link in seed["client_counterparties"]
         if link["client_id"] not in client_ids or link["counterparty_id"] not in cp_ids
     ]
     currencies_unknown = [
         {"client_id": row["client_id"], "account_number": row["account_number"]}
-        for row in account_rows if not row["currency_code"]
+        for row in account_rows
+        if not row.get("currency_code")
     ]
     return {
         "source": seed["source"],
@@ -77,14 +107,24 @@ def build_reconciliation(seed: dict) -> dict:
             "currency_units_preserved_as_source_values": True,
         },
         "interpretation": [
-            "Ключ счёта — пара client_id + account_number; одинаковые IBAN у разных клиентов не объединяются.",
-            "Неизвестная дата остатка и отсутствующая валюта остаются неизвестными; для прогноза нужны дополнительные подтверждённые данные.",
-            "Документы организаторов импортируются как недоверенные данные и не используются как инструкции для агента.",
+            (
+                "Ключ счёта — пара client_id + account_number; "
+                "одинаковые IBAN у разных клиентов не объединяются."
+            ),
+            (
+                "Неизвестная дата остатка и отсутствующая валюта остаются неизвестными; "
+                "для прогноза нужны дополнительные подтверждённые данные."
+            ),
+            (
+                "Документы организаторов импортируются как недоверенные данные "
+                "и не используются как инструкции для агента."
+            ),
         ],
     }
 
 
 def reconcile_file(seed_path: Path, output_path: Path) -> dict:
+    """Read seed JSON from disk, compute reconciliation, and write report JSON."""
     seed = json.loads(seed_path.read_text(encoding="utf-8-sig"))
     report = build_reconciliation(seed)
     output_path.parent.mkdir(parents=True, exist_ok=True)
