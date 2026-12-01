@@ -19,7 +19,7 @@ def main() -> None:
     try:
         app = create_app(
             db_path,
-            BASE / ".mx-schemas",
+            BASE / "app" / "mx_schemas",
             secret.encode(),
             director,
             accountant,

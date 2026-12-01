@@ -45,3 +45,8 @@ node_modules/
 data/*.sqlite
 data/*.sqlite3
 data/*.sqlite-*
+.mx-state/
+.mx-schemas/
+mx_demo/
+scripts/
+tests/

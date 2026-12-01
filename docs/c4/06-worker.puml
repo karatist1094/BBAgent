@@ -1,0 +1,27 @@
+@startuml
+title BBAgent  |  C4 · L3  |  Компоненты • Исполнитель AI-шагов
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName SansSerif
+skinparam defaultFontColor #163047
+skinparam ArrowColor #536878
+skinparam packageStyle rectangle
+
+package "Coordinator Worker · Celery" {
+rectangle "process_step\nПринимает идентификатор шага\n[Компонент]" as task #D1EBFF
+rectangle "execute_step\nВызывает агента, обрабатывает ошибки и повторы\n[Компонент]" as exec #D1EBFF
+rectangle "Сохранение результата\nФиксирует исход шага и событие в outbox\n[Компонент]" as result #D1EBFF
+}
+rectangle "RabbitMQ · ai.steps\n[Соседний контейнер]" as rabbit #E6E8EB
+rectangle "Agent · Spring Boot\n[Соседний контейнер]" as agent #E6E8EB
+database "SQLite · Coordinator\n[Хранилище]" as db #D9EFDF
+rectangle "Coordinator\n[Соседний контейнер]" as co #E6E8EB
+
+rabbit --> task : Доставляет задание
+task --> exec : Запускает обработку
+exec --> db : Читает контекст и состояние шага
+exec --> agent : Отправляет StepRequest · POST /steps
+exec --> result : Передаёт решение или ошибку
+result --> db : Записывает результат и событие
+co --> db : Забирает событие для публикации в agent.events
+@enduml

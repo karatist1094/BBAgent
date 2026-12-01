@@ -83,6 +83,10 @@
                     "message": {
                       "type": "string",
                       "pattern": "\\S"
+                    },
+                    "continuation_id": {
+                      "type": "string",
+                      "pattern": "\\S"
                     }
                   },
                   "required": [

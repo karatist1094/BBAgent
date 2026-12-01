@@ -390,7 +390,7 @@ public class LiveLlmClient implements LlmClient {
         );
 
         return new LlmRawOutput(
-                firstChoice.message().content(),
+                unwrapJsonFence(firstChoice.message().content()),
                 resolvedModel,
                 finishReason,
                 latencyMs,
@@ -461,6 +461,17 @@ public class LiveLlmClient implements LlmClient {
             return rawKey;
         }
         return scheme.trim() + " " + rawKey;
+    }
+
+    private static String unwrapJsonFence(String content) {
+        String trimmed = content.strip();
+        int firstLineEnd = trimmed.indexOf('\n');
+        if (firstLineEnd < 0 || firstLineEnd >= trimmed.length() - 4
+                || !trimmed.substring(0, firstLineEnd).stripTrailing().equals("```json")
+                || !trimmed.endsWith("\n```")) {
+            return content;
+        }
+        return trimmed.substring(firstLineEnd + 1, trimmed.length() - 4);
     }
 
     private String resolveProviderLabel() {

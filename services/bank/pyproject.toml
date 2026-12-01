@@ -1,17 +1,16 @@
 [project]
-name = "bbagent-mx-demo"
+name = "bbagent-bank"
 version = "0.1.0"
-description = "Synthetic BBAgent bank payment and ISO 20022 simulator"
+description = "Authenticated BBAgent bank API and ISO 20022 simulator"
 requires-python = ">=3.12"
 dependencies = [
+  "aiokafka>=0.12,<1",
   "fastapi>=0.115,<1",
+  "grpcio>=1.86,<2",
   "lxml>=6,<7",
-  "uvicorn>=0.34,<1",
-]
-
-[project.optional-dependencies]
-kafka = [
-    "aiokafka>=0.12,<1",
+  "protobuf>=7.35,<8",
+  "slowapi>=0.1.10,<1",
+  "uvicorn[standard]>=0.34,<1",
 ]
 
 [dependency-groups]
@@ -20,6 +19,9 @@ dev = ["httpx>=0.28,<1", "pytest>=8,<10", "ruff>=0.11,<1"]
 [tool.ruff.lint]
 select = ["E", "W", "F", "I", "B"]
 ignore = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app", "mx_demo", "mx_projection"]
 
 [tool.ruff.lint.flake8-bugbear]
 extend-immutable-calls = ["fastapi.Depends"]

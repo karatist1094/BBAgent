@@ -1,0 +1,54 @@
+@startuml
+title BBAgent  |  C4 · L2  |  Контейнеры • Основной стенд BBAgent
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName SansSerif
+skinparam defaultFontColor #163047
+skinparam ArrowColor #536878
+skinparam packageStyle rectangle
+left to right direction
+
+package "BBAgent" {
+rectangle "Веб-интерфейс\nReact · браузер\n[Приложение]" as ui #C8E6FA
+rectangle "Web BFF\nFastAPI · сессии, чат, подпись\n[Приложение]" as web #C8E6FA
+database "SQLite · Web\nСессии, карточки и решения\n[Хранилище]" as wdb #D9EFDF
+rectangle "Keycloak\nУчётные записи и токены\n[Приложение]" as kc #C8E6FA
+database "PostgreSQL · Keycloak\n[Хранилище]" as kdb #D9EFDF
+rectangle "Profile Service\nFastAPI + gRPC · профиль и права\n[Приложение]" as prof #C8E6FA
+database "Redis\nДанные профиля и лимиты запросов\n[Хранилище]" as redis #D9EFDF
+rectangle "Mock Bank\nFastAPI · счета и документы\n[Приложение]" as bank #C8E6FA
+database "SQLite · Bank\nДокументы, операции и журнал MX\n[Хранилище]" as bdb #D9EFDF
+queue "Apache Kafka\nКоманды и события\n[Брокер]" as kafka #FFF0C8
+rectangle "Coordinator\nPython · состояние сценария\n[Приложение]" as co #C8E6FA
+database "SQLite · Coordinator\nШаги, события и outbox\n[Хранилище]" as cdb #D9EFDF
+queue "RabbitMQ\nОчередь ai.steps и задачи профиля\n[Брокер]" as rabbit #FFF0C8
+rectangle "Coordinator Worker\nCelery · выполнение AI-шага\n[Приложение]" as worker #C8E6FA
+rectangle "Agent\nSpring Boot · выбор действия\n[Приложение]" as agent #C8E6FA
+rectangle "Knowledge\nFastAPI · поиск правил\n[Приложение]" as kn #C8E6FA
+database "PostgreSQL + pgvector\nПравила и поисковый индекс\n[Хранилище]" as ndb #D9EFDF
+}
+rectangle "Сервис модели\nТолько в профиле live\n[Внешняя система]" as llm #E6E8EB
+
+ui --> web : HTTP/JSON · чат, подпись и история\nSSE · обновления
+web --> wdb : Читает и сохраняет
+web --> kc : Получает токен · OIDC
+web --> prof : Запрашивает профиль · HTTP
+web --> bank : Запрашивает OTP и подписывает · HTTP
+kc --> kdb : Хранит пользователей
+prof --> kc : Проверяет личность и управляет профилями
+prof --> redis : Кэш и лимиты
+prof --> rabbit : Ставит фоновые задачи
+bank --> prof : Проверяет доступ · gRPC
+bank --> bdb : Читает и записывает
+web --> kafka : Пишет ui.commands\nчитает ui.events
+co --> kafka : Читает команды UI и результаты\nпубликует команды и обновления
+bank --> kafka : Читает bank.commands\nпишет bank.events
+kn --> kafka : Читает knowledge.commands\nпишет knowledge.events
+kn --> ndb : Ищет правила · SQL
+co --> cdb : Фиксирует переходы и отправку событий
+co --> rabbit : Ставит шаг в ai.steps
+worker --> rabbit : Забирает шаг
+worker --> cdb : Читает шаг, сохраняет результат и outbox
+worker --> agent : Вызывает POST /steps
+agent --> llm : Запрашивает решение · HTTP/JSON
+@enduml

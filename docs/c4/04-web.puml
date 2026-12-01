@@ -1,0 +1,34 @@
+@startuml
+title BBAgent  |  C4 · L3  |  Компоненты • Web BFF
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName SansSerif
+skinparam defaultFontColor #163047
+skinparam ArrowColor #536878
+skinparam packageStyle rectangle
+
+package "Web BFF · backend/app.py" {
+rectangle "Сессии и вход\nСвязывает пользователя с банковским клиентом\n[Компонент]" as auth #D1EBFF
+rectangle "Чат, история и SSE\nСоздаёт запуск и отдаёт его состояние\n[Компонент]" as chat #D1EBFF
+rectangle "Подтверждение платежа\nПроверяет право подписи, версию и challenge\n[Компонент]" as pay #D1EBFF
+rectangle "Kafka-мост\nОтправляет команды, применяет RunUpdated\n[Компонент]" as bridge #D1EBFF
+}
+rectangle "Веб-интерфейс\n[Соседний контейнер]" as ui #E6E8EB
+rectangle "Keycloak\n[Соседний контейнер]" as kc #E6E8EB
+rectangle "Profile Service\n[Соседний контейнер]" as prof #E6E8EB
+rectangle "Mock Bank\n[Соседний контейнер]" as bank #E6E8EB
+rectangle "Kafka\n[Соседний контейнер]" as kafka #E6E8EB
+database "SQLite · Web\n[Хранилище]" as db #D9EFDF
+
+ui --> auth : Входит
+ui --> chat : Отправляет запрос и читает события
+ui --> pay : Подтверждает кодом
+auth --> kc : Получает токен
+auth --> prof : Получает профиль
+auth --> db : Сохраняет сессию
+chat --> db : Записывает запуск и исходящую команду
+pay --> bank : Запрашивает OTP и вызывает /sign
+pay --> db : Хранит challenge и результат решения
+bridge --> db : Читает outbox, обновляет карточку
+bridge --> kafka : Пишет ui.commands и читает ui.events
+@enduml

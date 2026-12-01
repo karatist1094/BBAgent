@@ -41,6 +41,78 @@
         "http://localhost:5173",
         "http://localhost:8000",
         "http://localhost:8080"
+      ],
+      "protocolMappers": [
+        {
+          "name": "bank_client_id",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "userinfo.token.claim": "true",
+            "user.attribute": "bank_client_id",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "bank_client_id",
+            "jsonType.label": "String"
+          }
+        },
+        {
+          "name": "bank_user_id",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "userinfo.token.claim": "true",
+            "user.attribute": "bank_user_id",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "bank_user_id",
+            "jsonType.label": "String"
+          }
+        },
+        {
+          "name": "position_id",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "userinfo.token.claim": "true",
+            "user.attribute": "position_id",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "position_id",
+            "jsonType.label": "String"
+          }
+        },
+        {
+          "name": "sign_limit",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "userinfo.token.claim": "true",
+            "user.attribute": "sign_limit",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "sign_limit",
+            "jsonType.label": "String"
+          }
+        },
+        {
+          "name": "signature_level",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "userinfo.token.claim": "true",
+            "user.attribute": "signature_level",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "signature_level",
+            "jsonType.label": "String"
+          }
+        }
       ]
     },
     {

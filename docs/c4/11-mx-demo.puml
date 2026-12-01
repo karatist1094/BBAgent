@@ -1,0 +1,28 @@
+@startuml
+title BBAgent  |  C4 · L3  |  Компоненты • Автономный демонстенд MX
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName SansSerif
+skinparam defaultFontColor #163047
+skinparam ArrowColor #536878
+skinparam packageStyle rectangle
+
+package "mx_demo · отдельный запуск" {
+rectangle "Локальный API и карточка платежа\nЧерновик, подпись и поток статусов SSE\n[Компонент]" as app #D1EBFF
+rectangle "Обработка MX\nИмитирует АБС, BISS и банк получателя\n[Компонент]" as workflow #D1EBFF
+rectangle "Сообщения ISO 20022\nФормирование и проверка XML по XSD\n[Компонент]" as xml #D1EBFF
+rectangle "Публикация банковских событий\nДоставка из локального outbox\n[Компонент]" as out #D1EBFF
+}
+actor "Бухгалтер / директор\n[Человек]" as user #DCE6F3
+database "SQLite · mx_demo\n[Хранилище]" as db #D9EFDF
+rectangle "Kafka · опционально\n[Соседний контейнер]" as kafka #E6E8EB
+rectangle "mx_projection.py\nОтдельный процесс проекции\n[Соседний контейнер]" as proj #E6E8EB
+
+user --> app : Готовит или подписывает по своей роли
+app --> workflow : Передаёт документ
+workflow --> xml : Формирует и проверяет сообщения
+workflow --> db : Сохраняет статусы, проводки и outbox
+out --> db : Читает ожидающие события
+out --> kafka : Пишет bank.events
+proj --> kafka : Читает bank.events и пишет ui.events
+@enduml

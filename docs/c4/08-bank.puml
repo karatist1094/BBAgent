@@ -1,0 +1,33 @@
+@startuml
+title BBAgent  |  C4 · L3  |  Компоненты • Имитация банка
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName SansSerif
+skinparam defaultFontColor #163047
+skinparam ArrowColor #536878
+skinparam packageStyle rectangle
+
+package "Mock Bank · Python" {
+rectangle "Банковский HTTP API · api.py\nСчета, документы, OTP и подпись\n[Компонент]" as api #D1EBFF
+rectangle "Проверка доступа · security / profile_grpc\nОпределяет клиента и полномочия\n[Компонент]" as security #D1EBFF
+rectangle "Kafka worker\nПринимает команды и передаёт результаты\n[Компонент]" as loop #D1EBFF
+rectangle "KafkaCommandProcessor\nЧтение данных и операции с черновиками\n[Компонент]" as cmd #D1EBFF
+rectangle "BankStore\nБанковские проверки, документы и остатки\n[Компонент]" as store #D1EBFF
+rectangle "MX engine / codec\nЭтапы расчёта, ISO 20022 и события\n[Компонент]" as mx #D1EBFF
+}
+rectangle "Web BFF\n[Соседний контейнер]" as web #E6E8EB
+rectangle "Profile Service\n[Соседний контейнер]" as pro #E6E8EB
+rectangle "Kafka\n[Соседний контейнер]" as kafka #E6E8EB
+database "SQLite · Bank\n[Хранилище]" as db #D9EFDF
+
+web --> api : Передаёт OTP-запрос и подпись · HTTP
+api --> security : Проверяет доступ
+security --> pro : Разрешает личность · gRPC
+api --> store : Вызывает банковскую операцию
+loop --> kafka : Читает bank.commands и пишет bank.events
+loop --> cmd : Передаёт команду
+cmd --> store : Работает в транзакции банка
+store --> mx : Проводит документ по этапам MX
+store --> db : Хранит документы и операции
+mx --> db : Записывает статусы и outbox
+@enduml

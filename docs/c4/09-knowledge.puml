@@ -1,0 +1,26 @@
+@startuml
+title BBAgent  |  C4 · L3  |  Компоненты • Справочник правил
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName SansSerif
+skinparam defaultFontColor #163047
+skinparam ArrowColor #536878
+skinparam packageStyle rectangle
+
+package "Knowledge · Python" {
+rectangle "HTTP API · FastAPI\nПоиск по запросу или идентификатору\n[Компонент]" as http #D1EBFF
+rectangle "Обработчик Kafka\nПринимает команду поиска\n[Компонент]" as consumer #D1EBFF
+rectangle "search_rules\nОтбирает действующие утверждённые правила\n[Компонент]" as search #D1EBFF
+rectangle "Локальные эмбеддинги\nВектор запроса при включённой модели\n[Компонент]" as emb #D1EBFF
+rectangle "Загрузка данных · seed_data\nЗаполняет справочник при подготовке стенда\n[Компонент]" as seed #D1EBFF
+}
+rectangle "Kafka\n[Соседний контейнер]" as kafka #E6E8EB
+database "PostgreSQL + pgvector\n[Хранилище]" as db #D9EFDF
+
+http --> search : Передаёт запрос
+consumer --> kafka : Читает knowledge.commands\nвозвращает результат в knowledge.events
+consumer --> search : Передаёт запрос
+search --> emb : Получает вектор при наличии модели
+search --> db : Ищет по ID и версии, вектору\nили ключевым словам
+seed --> db : Загружает правила и исходные данные
+@enduml

@@ -1,0 +1,18 @@
+@startuml
+title BBAgent  |  C4 · L1  |  Контекст • Кому помогает BBAgent
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName SansSerif
+skinparam defaultFontColor #163047
+skinparam ArrowColor #536878
+skinparam packageStyle rectangle
+
+actor "ИП / сотрудник клиента\n[Человек]" as ip #DCE6F3
+actor "Администратор профилей\n[Человек]" as admin #DCE6F3
+rectangle "BBAgent\nБизнес-банк для ИП\nЧат, выписки, правила и платежи\n[Система]" as sys #B6DEF5
+rectangle "Сервис языковой модели\nВ банковском контуре, профиль live\n[Внешняя система]" as llm #E6E8EB
+
+ip --> sys : Запрашивает данные, готовит платёж\nи подтверждает его при праве подписи
+admin --> sys : Управляет пользователями и ролями
+sys --> llm : Запрашивает решение для одного шага
+@enduml

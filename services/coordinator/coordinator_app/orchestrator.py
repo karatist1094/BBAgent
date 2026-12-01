@@ -689,6 +689,31 @@ def _handle_agent_decision(
                 "step_id": step_id,
             },
         )
+        balance_result: dict[str, Any] | None = None
+        for obs in reversed(_loads_list(run.observations_json)):
+            if not isinstance(obs, dict):
+                continue
+            if obs.get("kind") == "balance" and isinstance(obs.get("balance"), dict):
+                bal = obs["balance"]
+                balance_result = {
+                    "command_id": obs.get("command_id", step_id),
+                    "operation": "Balance",
+                    "status": "OK",
+                    "currency": bal.get("currency", "BYN"),
+                    "balance": str(bal.get("balance", "0.00")),
+                    "available": str(bal.get("available", bal.get("balance", "0.00"))),
+                }
+                if bal.get("account_id"):
+                    balance_result["account_id"] = str(bal["account_id"])
+                break
+            if obs.get("kind") == "accounts" and isinstance(obs.get("accounts"), list) and obs["accounts"]:
+                balance_result = {
+                    "command_id": obs.get("command_id", step_id),
+                    "operation": "Balance",
+                    "status": "OK",
+                    "accounts": obs["accounts"],
+                }
+                break
         _emit_run_updated(
             session,
             run,
@@ -696,6 +721,7 @@ def _handle_agent_decision(
             trace_id=envelope.trace_id,
             causation_id=envelope.event_id,
             message=text,
+            bank_result=balance_result,
         )
 
 
@@ -866,6 +892,7 @@ def _handle_bank_result(
             causation_id=envelope.event_id,
             message="Черновик платежа подготовлен",
             card=card,
+            bank_result=scrub_secrets(payload),
         )
         return
 

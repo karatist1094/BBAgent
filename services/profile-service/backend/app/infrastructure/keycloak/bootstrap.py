@@ -167,7 +167,7 @@ async def _upsert_client(
     client_id: str,
     payload: dict[str, Any],
 ) -> str:
-    clients = await admin.a_get_clients({"clientId": client_id})
+    clients = await admin.a_get_clients()
     matched = [item for item in clients if item.get("clientId") == client_id]
     if not matched:
         await admin.a_create_client(payload)
@@ -202,6 +202,29 @@ async def _ensure_clients(admin: KeycloakAdmin) -> None:
             "http://localhost:5173",
             "http://localhost:8000",
             "http://localhost:8080",
+        ],
+        "protocolMappers": [
+            {
+                "name": attr,
+                "protocol": "openid-connect",
+                "protocolMapper": "oidc-usermodel-attribute-mapper",
+                "consentRequired": False,
+                "config": {
+                    "userinfo.token.claim": "true",
+                    "user.attribute": attr,
+                    "id.token.claim": "true",
+                    "access.token.claim": "true",
+                    "claim.name": attr,
+                    "jsonType.label": "String",
+                },
+            }
+            for attr in (
+                "bank_client_id",
+                "bank_user_id",
+                "position_id",
+                "sign_limit",
+                "signature_level",
+            )
         ],
     }
     if keycloak_config.KC_CLIENT_SECRET:

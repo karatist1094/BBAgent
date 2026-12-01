@@ -1,0 +1,28 @@
+@startuml
+title BBAgent  |  C4 · L3  |  Компоненты • Сервис принятия решений
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName SansSerif
+skinparam defaultFontColor #163047
+skinparam ArrowColor #536878
+skinparam packageStyle rectangle
+
+package "Agent · Spring Boot" {
+rectangle "StepController\nПринимает StepRequest\n[Компонент]" as http #D1EBFF
+rectangle "StepService\nУправляет одним вызовом модели\n[Компонент]" as step #D1EBFF
+rectangle "PromptContextBuilder\nСобирает историю, факты и допустимые действия\n[Компонент]" as prompt #D1EBFF
+rectangle "FakeLlmClient\nСценарные ответы для профиля test\n[Компонент]" as fake #D1EBFF
+rectangle "LiveLlmClient\nКлиент модели в банковском контуре\n[Компонент]" as live #D1EBFF
+rectangle "StepDecisionValidator\nПроверяет ответ и допустимость действия\n[Компонент]" as val #D1EBFF
+}
+rectangle "Coordinator Worker\n[Соседний контейнер]" as worker #E6E8EB
+rectangle "Сервис модели\n[Внешняя система]" as llm #E6E8EB
+
+worker --> http : Вызывает POST /steps
+http --> step : Запрашивает решение
+step --> prompt : Готовит контекст
+step --> fake : Запрашивает решение · test
+step --> live : Запрашивает решение · live
+live --> llm : Отправляет запрос · HTTP/JSON
+step --> val : Передаёт вывод модели для проверки
+@enduml

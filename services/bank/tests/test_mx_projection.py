@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 from lxml import etree
+
 from mx_projection import Projection
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -10,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_examples_validate_against_their_iso_schemas():
     for path in sorted((ROOT / "examples").glob("*.xml")):
         schema = etree.XMLSchema(
-            etree.parse(str(ROOT / ".mx-schemas" / f"{path.stem}.xsd"))
+            etree.parse(str(ROOT / "app" / "mx_schemas" / f"{path.stem}.xsd"))
         )
         schema.assertValid(etree.parse(str(path)))
     assert len(list((ROOT / "examples").glob("*.xml"))) == 4

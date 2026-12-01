@@ -134,6 +134,9 @@ function App() {
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [needsLogin, setNeedsLogin] = useState(false);
+  const [username, setUsername] = useState('director');
+  const [password, setPassword] = useState('');
   const [offline, setOffline] = useState<string[]>([]);
   const [dialogStart, setDialogStart] = useState(() => sessionStorage.getItem('bbagent-previous-run'));
   const [showHistory, setShowHistory] = useState(false);
@@ -156,10 +159,37 @@ function App() {
   async function loadSession() {
     setError('');
     try {
-      const currentSession = await api<Session>('/session');
+      const response = await fetch('/session', { credentials: 'same-origin' });
+      if (response.status === 401) {
+        setNeedsLogin(true);
+        return;
+      }
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(typeof data.detail === 'string' ? data.detail : 'Не удалось открыть сессию.');
+      }
+      const currentSession = (await response.json()) as Session;
       setRuns(await api<Run[]>('/runs'));
+      setNeedsLogin(false);
       setSession(currentSession);
     } catch (e) { setError((e as Error).message); }
+  }
+
+  async function login() {
+    if (!username.trim() || !password) return;
+    setBusy(true); setError('');
+    try {
+      const currentSession = await api<Session>('/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: username.trim(), password }),
+      });
+      setRuns(await api<Run[]>('/runs'));
+      setNeedsLogin(false);
+      setPassword('');
+      setSession(currentSession);
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
   }
 
   useEffect(() => { void loadSession(); }, []);
@@ -243,7 +273,13 @@ function App() {
       </div>}
       <section id="conversation" className="feed" ref={feed} aria-label="Переписка" tabIndex={0}>
         {!visibleRuns.length && <div className="welcome">
-          {session ? <p>Запросы и результаты появятся здесь.</p> : error ? <>
+          {session ? <p>Запросы и результаты появятся здесь.</p> : needsLogin ? <form className="login-box" onSubmit={event => { event.preventDefault(); void login(); }}>
+            <h2>Вход в бизнес-банк</h2>
+            {error && <p className="error" role="alert">{error}</p>}
+            <label>Логин<input aria-label="Логин" value={username} onChange={event => setUsername(event.target.value)} autoComplete="username" /></label>
+            <label>Пароль<input aria-label="Пароль" type="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete="current-password" /></label>
+            <button type="submit" className="confirm" disabled={busy || !username.trim() || !password}>Войти</button>
+          </form> : error ? <>
             <p className="error" role="alert">{error}</p>
             <button className="text-button" onClick={() => void loadSession()}>Повторить загрузку</button>
           </> : <p role="status">Загружаем данные счёта…</p>}

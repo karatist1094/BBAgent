@@ -1,0 +1,34 @@
+@startuml
+title BBAgent  |  C4 · L3  |  Компоненты • Профили и полномочия
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName SansSerif
+skinparam defaultFontColor #163047
+skinparam ArrowColor #536878
+skinparam packageStyle rectangle
+
+package "Profile Service · FastAPI / gRPC" {
+rectangle "REST и GraphQL\nВходные адаптеры пользователей\n[Компонент]" as api #D1EBFF
+rectangle "Фасады и сценарии users\nСоздание, чтение, изменение и удаление\n[Компонент]" as cases #D1EBFF
+rectangle "ProfileIdentity\nРазрешает личность для банковского API\n[Компонент]" as grpc #D1EBFF
+rectangle "Адаптеры Keycloak\nРабота с пользователями и токенами\n[Компонент]" as kc #D1EBFF
+rectangle "Ограничение запросов\nСчётчики и лимиты\n[Компонент]" as rate #D1EBFF
+rectangle "Клиент Celery\nОтправляет фоновые задачи\n[Компонент]" as tasks #D1EBFF
+}
+rectangle "Mock Bank\n[Соседний контейнер]" as bank #E6E8EB
+rectangle "Web BFF\n[Соседний контейнер]" as web #E6E8EB
+rectangle "Keycloak\n[Соседний контейнер]" as id #E6E8EB
+rectangle "RabbitMQ\n[Соседний контейнер]" as broker #E6E8EB
+database "Redis\n[Хранилище]" as redis #D9EFDF
+
+web --> api : Запрашивает профиль · REST
+bank --> grpc : Проверяет пользователя · gRPC
+api --> cases : Вызывает сценарий
+api --> rate : Проверяет лимит
+rate --> redis : Обновляет счётчик
+cases --> kc : Читает и изменяет пользователей
+grpc --> kc : Разрешает профиль
+kc --> id : Вызывает Keycloak API
+api --> tasks : Инициирует фоновую работу
+tasks --> broker : Публикует задачу
+@enduml

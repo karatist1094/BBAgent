@@ -5,6 +5,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 from lxml import etree
+
 from mx_demo.api import create_app
 from mx_demo.domain import (
     DEMO_CLIENT_ID,
@@ -15,7 +16,7 @@ from mx_demo.domain import (
 )
 from mx_demo.mx import PAIN, REPORT, RETURN, TRANSFER, InvalidMx, namespace
 
-SCHEMAS = Path(__file__).resolve().parents[1] / ".mx-schemas"
+SCHEMAS = Path(__file__).resolve().parents[1] / "app" / "mx_schemas"
 API = "/api/demo/payments"
 ACTOR = Actor(DEMO_CLIENT_ID, DIRECTOR_ID, True)
 PASSWORD = "director-test-pass"

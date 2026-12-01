@@ -1,0 +1,28 @@
+@startuml
+title BBAgent  |  C4 · L3  |  Компоненты • Координатор
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName SansSerif
+skinparam defaultFontColor #163047
+skinparam ArrowColor #536878
+skinparam packageStyle rectangle
+
+package "Coordinator · coordinator_app" {
+rectangle "Цикл Kafka · runner\nПринимает события и отправляет outbox\n[Компонент]" as runner #D1EBFF
+rectangle "Оркестратор · orchestrator\nОбрабатывает решение и выбирает команду\n[Компонент]" as orch #D1EBFF
+rectangle "Преобразование результатов · observations\nГотовит факты для агента и карточку для UI\n[Компонент]" as obs #D1EBFF
+rectangle "Диспетчер шагов · runner / tasks\nПередаёт ожидающий step_id в Celery\n[Компонент]" as dispatch #D1EBFF
+}
+rectangle "Kafka\n[Соседний контейнер]" as kafka #E6E8EB
+database "SQLite · Coordinator\n[Хранилище]" as db #D9EFDF
+rectangle "RabbitMQ\n[Соседний контейнер]" as rabbit #E6E8EB
+
+runner --> kafka : Читает ui.commands и события сервисов\nпубликует сообщения из outbox
+runner --> orch : Передаёт входящее событие
+orch --> obs : Преобразует ответ банка или справочника
+orch --> db : Сохраняет запуск, шаг и outbox\nучитывает уже обработанные события
+runner --> db : Читает outbox, отмечает отправку
+runner --> dispatch : Запускает диспетчеризацию
+dispatch --> db : Находит ожидающие шаги
+dispatch --> rabbit : Публикует задание · ai.steps
+@enduml

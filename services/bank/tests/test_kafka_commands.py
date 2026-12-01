@@ -37,6 +37,27 @@ def _cmd(
     }
 
 
+
+def test_kafka_balance_requires_bound_client(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("BANK_OWNER_CLIENT_MAP", raising=False)
+    store = BankStore(tmp_path / "tenant.sqlite3")
+    try:
+        processor = KafkaCommandProcessor(store)
+        store.apply_scenario("S4")
+        filters = {"account_id": ACCOUNT}
+        bound = processor.process_envelope(
+            _cmd("Balance", {"owner_id": f"client:{CLIENT_ID}:director-subject", "filters": filters})
+        )["payload"]
+        unbound = processor.process_envelope(
+            _cmd("Balance", {"owner_id": "unbound-subject", "filters": filters})
+        )["payload"]
+        assert bound["balance"] == "3000.00"
+        assert unbound["status"] == "ERROR"
+        assert "balance" not in unbound
+    finally:
+        store.close()
+
+
 def test_kafka_commands_read_forecast_and_idempotency(tmp_path: Path) -> None:
     store = BankStore(tmp_path / "kafka.sqlite3")
     try:

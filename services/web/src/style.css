@@ -212,6 +212,27 @@ footer > .error { margin-bottom: 8px; }
 .composer textarea::placeholder { color: var(--on-surface-variant); }
 .composer button { display: grid; place-items: center; width: 48px; padding: 0; flex: none; }
 
+.login-box {
+  display: grid;
+  gap: 12px;
+  max-width: 340px;
+  margin: 24px auto;
+  padding: 20px;
+  border-radius: 16px;
+  border: 1px solid var(--outline-variant);
+  background: var(--surface-low);
+  text-align: left;
+}
+.login-box h2 { margin: 0 0 4px; font-size: 1.05rem; }
+.login-box label { display: grid; gap: 6px; font-size: 0.875rem; color: var(--on-surface-variant); }
+.login-box input {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--outline);
+  background: var(--surface);
+  color: var(--on-surface);
+}
+
 @media (min-width: 600px) {
   .sidebar, .feed, footer { padding-inline: 24px; }
   .prompts { grid-template-columns: repeat(4, minmax(0, 1fr)); }

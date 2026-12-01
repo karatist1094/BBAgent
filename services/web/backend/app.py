@@ -220,6 +220,7 @@ def normalize_run_updated(current: dict, data: dict) -> dict:
     payment = current.get("payment")
     if isinstance(data.get("card"), dict):
         card = data["card"]
+        doc_id_raw = card.get("document_id") or bank_info.get("document_id")
         payment = {
             "id": str(card["payment_id"]),
             "version": int(card["draft_version"]),
@@ -231,6 +232,8 @@ def normalize_run_updated(current: dict, data: dict) -> dict:
             "total": str(card.get("total", card["amount"])),
             "currency": str(card.get("currency", "BYN")),
         }
+        if doc_id_raw is not None:
+            payment["document_id"] = str(doc_id_raw)
     elif isinstance(data.get("payment"), dict):
         payment = data["payment"]
 
@@ -422,7 +425,7 @@ async def health_ready():
     return {"service": "web", "status": "ready", "mode": "kafka" if BROKERS else "demo"}
 
 
-async def _resolve_profile_bearer(token: str, request: Request) -> tuple[str, str, str, bool]:
+async def _resolve_profile_bearer(token: str) -> tuple[str, str, str, bool]:
     try:
         async with httpx.AsyncClient(timeout=5) as client:
             res = await client.get(
@@ -445,14 +448,61 @@ async def _resolve_profile_bearer(token: str, request: Request) -> tuple[str, st
 
     claims = _jwt_claims(token)
     roles = set(claims.get("realm_access", {}).get("roles", [])) if isinstance(claims.get("realm_access"), dict) else set()
-    actor_raw = claims.get("bank_user_id") or request.headers.get("x-actor-id") or sub
-    client_raw = claims.get("bank_client_id") or request.headers.get("x-client-id") or os.getenv("BBAGENT_DEFAULT_CLIENT_ID", "")
-    actor = str(actor_raw).strip()
-    client_id = str(client_raw).strip()
-    if not client_id:
+    actor = str(claims.get("bank_user_id") or sub).strip()
+    client_id = str(claims.get("bank_client_id") or "").strip()
+    if not client_id.isascii() or not client_id.isdecimal():
         raise HTTPException(401, "Укажите активный профиль через приложение.")
-    can_sign = bool(SIGNER_ROLES & roles) or (request.headers.get("x-can-sign") == "true")
+    can_sign = bool(SIGNER_ROLES & roles) and actor.isascii() and actor.isdecimal()
     return sub, actor, client_id, can_sign
+
+
+class LoginBody(BaseModel):
+    username: str = Field(min_length=1, max_length=128)
+    password: str = Field(min_length=1, max_length=128)
+
+
+@app.post("/auth/login")
+async def login(body: LoginBody, request: Request, response: Response):
+    if not BROKERS:
+        return await open_session(request, response)
+    token_url = os.getenv("BBAGENT_KEYCLOAK_TOKEN_URL", "").strip()
+    client_id = os.getenv("BBAGENT_KEYCLOAK_CLIENT_ID", "").strip()
+    client_secret = os.getenv("BBAGENT_KEYCLOAK_CLIENT_SECRET", "").strip()
+    if not token_url or not client_id or not PROFILE_URL:
+        raise HTTPException(503, "Аутентификация через Keycloak не настроена.")
+    form = {
+        "grant_type": "password",
+        "client_id": client_id,
+        "username": body.username.strip(),
+        "password": body.password,
+        "scope": "openid profile email",
+    }
+    if client_secret:
+        form["client_secret"] = client_secret
+    try:
+        async with httpx.AsyncClient(timeout=8) as client:
+            token_res = await client.post(token_url, data=form)
+    except httpx.HTTPError:
+        raise HTTPException(503, "Сервис аутентификации временно недоступен.")
+    if token_res.status_code in (400, 401, 403):
+        raise HTTPException(401, "Неверный логин или пароль.")
+    if token_res.status_code >= 500:
+        raise HTTPException(503, "Сервис аутентификации временно недоступен.")
+    try:
+        access_token = str(token_res.json().get("access_token") or "").strip()
+    except ValueError:
+        raise HTTPException(502, "Некорректный ответ сервиса аутентификации.")
+    if not access_token:
+        raise HTTPException(401, "Токен доступа не получен.")
+    owner_id, actor, client_num, can_sign = await _resolve_profile_bearer(access_token)
+    sid, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+    with DB:
+        DB.execute(
+            "INSERT INTO sessions(id, actor, client, can_sign, csrf, owner_id, access_token) VALUES (?,?,?,?,?,?,?)",
+            (sid, actor, client_num, int(can_sign), csrf, owner_id, access_token),
+        )
+    response.set_cookie(COOKIE, sid, httponly=True, samesite="strict", secure=_cookie_secure(request))
+    return dict(csrf=csrf, demo=False, can_sign=can_sign, balance=None)
 
 
 @app.get("/session")
@@ -474,7 +524,7 @@ async def open_session(request: Request, response: Response):
                 can_sign = request.headers.get("x-can-sign") == "true"
                 access_token = bearer or request.headers.get("x-access-token") or None
             elif bearer and PROFILE_URL:
-                owner_id, actor, client, can_sign = await _resolve_profile_bearer(bearer, request)
+                owner_id, actor, client, can_sign = await _resolve_profile_bearer(bearer)
                 access_token = bearer
             else:
                 raise HTTPException(401, "Откройте банковскую сессию через приложение.")
@@ -527,8 +577,9 @@ async def chat(body: Chat, request: Request, idempotency_key: str = Header(min_l
         if BROKERS:
             emit("ChatSubmitted", owned(row["id"], run_id), dict(
                 command_id=idempotency_key,
-                owner_id=owner_id,
+                owner_id=f"client:{row['client']}:{owner_id}",
                 message=body.message,
+                **({"continuation_id": body.continuation_id} if previous is not None else {}),
             ))
     return {"run_id": run_id}
 
@@ -632,9 +683,10 @@ async def challenge(payment_id: str, body: Version, request: Request):
     if BROKERS:
         signer_id = _parse_int_id(actor["actor"], "В профиле отсутствует идентификатор подписанта.")
         _parse_int_id(actor["client"], "В профиле отсутствует идентификатор клиента.")
-        delivery_url, is_bank_otp = _resolve_otp_target(actor["client"], payment_id)
+        bank_doc_id = str(payment.get("document_id") or payment_id)
+        delivery_url, is_bank_otp = _resolve_otp_target(actor["client"], bank_doc_id)
         payload = {"signerId": signer_id} if is_bank_otp else {
-            "documentId": payment_id,
+            "documentId": bank_doc_id,
             "signerId": actor["actor"],
             "version": body.version,
             "clientId": actor["client"],
@@ -694,7 +746,8 @@ async def confirm(payment_id: str, body: Confirmation, request: Request):
     balance = None
     if BROKERS:
         client_id = quote(actor["client"], safe="")
-        document_id = quote(payment_id, safe="")
+        bank_doc_id = str(payment.get("document_id") or payment_id)
+        document_id = quote(bank_doc_id, safe="")
         try:
             async with httpx.AsyncClient(timeout=10) as client:
                 response = await client.post(
@@ -717,7 +770,7 @@ async def confirm(payment_id: str, body: Confirmation, request: Request):
                     raise ValueError("Invalid bank status")
                 outcome = dict(
                     bank_status=bank_status,
-                    signed_at=result.get("signed_at") or result.get("signedAt"),
+                    signed_at=result.get("signed_at") or result.get("signedAt") or now(),
                     confirmed_at=now(),
                     decision_id=decision,
                 )

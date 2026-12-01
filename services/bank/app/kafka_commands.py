@@ -52,7 +52,7 @@ def _load_owner_map() -> dict[str, int]:
     try:
         parsed = json.loads(raw)
         return {str(k): int(v) for k, v in parsed.items()}
-    except (json.JSONDecodeError, TypeError, ValueError):
+    except (AttributeError, json.JSONDecodeError, TypeError, ValueError):
         return {}
 
 
@@ -74,10 +74,12 @@ class KafkaCommandProcessor:
         owner_map = _load_owner_map()
         if owner_str in owner_map and owner_map[owner_str] in self.store.clients:
             return owner_map[owner_str]
-        default_cid = int(os.getenv("BANK_DEFAULT_CLIENT_ID", "2000000020"))
-        if os.getenv("BANK_STRICT_OWNER_MAP", "").lower() == "true" or default_cid not in self.store.clients:
-            raise BankError(403, "BANK_CLIENT_FORBIDDEN", "Владелец не привязан к банковскому клиенту")
-        return default_cid
+        parts = owner_str.split(":", 2)
+        if len(parts) == 3 and parts[0] == "client" and parts[1].isascii() and parts[1].isdecimal() and parts[2]:
+            client_id = int(parts[1])
+            if client_id in self.store.clients:
+                return client_id
+        raise BankError(403, "BANK_CLIENT_FORBIDDEN", "Владелец не привязан к банковскому клиенту")
 
     def process_envelope(self, envelope: dict[str, Any]) -> dict[str, Any]:
         cmd_type = str(envelope.get("type") or "")

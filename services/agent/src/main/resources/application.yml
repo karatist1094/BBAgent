@@ -11,6 +11,7 @@ agent:
     base-url: ${AGENT_LLM_BASE_URL:http://localhost:11434/v1}
     model: ${AGENT_LLM_MODEL:local-model}
     api-key: ${AGENT_LLM_API_KEY:}
+    response-format-type: ${AGENT_LLM_RESPONSE_FORMAT_TYPE:}
     timeout-ms: ${AGENT_LLM_TIMEOUT_MS:30000}
     allowed-hosts: ${AGENT_LLM_ALLOWED_HOSTS:localhost,127.0.0.1}
   security:

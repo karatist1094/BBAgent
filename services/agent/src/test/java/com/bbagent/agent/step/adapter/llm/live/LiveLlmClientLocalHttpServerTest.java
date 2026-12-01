@@ -12,6 +12,8 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 
@@ -21,6 +23,7 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -48,8 +51,9 @@ class LiveLlmClientLocalHttpServerTest {
         }
     }
 
-    @Test
-    void executesRealHttpPostAgainstLocalContourStubServer() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void executesRealHttpPostAgainstLocalContourStubServer(boolean fenced) throws Exception {
         AtomicReference<String> receivedAuthHeader = new AtomicReference<>();
         AtomicReference<String> receivedBody = new AtomicReference<>();
 
@@ -58,9 +62,13 @@ class LiveLlmClientLocalHttpServerTest {
             receivedAuthHeader.set(exchange.getRequestHeaders().getFirst("Authorization"));
             receivedBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
 
-            byte[] responseBytes = ("{\"model\":\"local-stub-model\",\"choices\":[{\"index\":0,"
-                    + "\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"step_id\\\":\\\"s1\\\",\\\"action\\\":\\\"bank_read\\\"}\"},"
-                    + "\"finish_reason\":\"stop\"}]}").getBytes(StandardCharsets.UTF_8);
+            String decision = "{\"step_id\":\"s1\",\"action\":\"bank_read\"}";
+            String content = fenced ? "```json\n" + decision + "\n```" : decision;
+            byte[] responseBytes = objectMapper.writeValueAsBytes(Map.of(
+                    "model", "local-stub-model",
+                    "choices", List.of(Map.of(
+                            "index", 0, "message", Map.of("role", "assistant", "content", content),
+                            "finish_reason", "stop"))));
             exchange.getResponseHeaders().add("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, responseBytes.length);
             try (OutputStream os = exchange.getResponseBody()) {

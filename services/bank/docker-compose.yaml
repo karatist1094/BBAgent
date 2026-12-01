@@ -1,8 +1,7 @@
 services:
-  mock-bank:
+  bank:
     build:
       context: .
-    container_name: bbagent-mock-bank
     environment:
       BANK_DB_PATH: /app/data/mock_bank.sqlite3
       BANK_OTP_CODE: ${BANK_OTP_CODE:-123456}
@@ -12,9 +11,9 @@ services:
       BANK_KAFKA_BOOTSTRAP: ${BANK_KAFKA_BOOTSTRAP:-}
       BANK_RATE_LIMIT: ${BANK_RATE_LIMIT:-100/minute}
     ports:
-      - "${MOCK_BANK_PORT:-8002}:8000"
+      - "${BANK_PORT:-${MOCK_BANK_PORT:-8002}}:8000"
     volumes:
-      - mock-bank-data:/app/data
+      - bank-data:/app/data
     networks:
       - profile-grpc
     restart: unless-stopped
@@ -29,7 +28,8 @@ services:
       retries: 5
 
 volumes:
-  mock-bank-data:
+  bank-data:
+    name: ${BANK_DATA_VOLUME:-mock-bank_mock-bank-data}
 
 networks:
   profile-grpc:

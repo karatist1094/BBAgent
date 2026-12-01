@@ -28,8 +28,8 @@
 
 - [Координатор](services/coordinator/README.md) — участник 1
 - [LLM-чат на Spring Boot](services/agent/README.md) — участник 2 ([архитектура и папки](services/agent/docs/architecture.md), [верификация A01–A24](services/agent/docs/verification.md))
-- [Имитация банка](services/mock-bank/README.md) — HTTP API с проверкой пользователя через profile-service по gRPC
-- [Profile-service](services/profile-service/README.md) — Keycloak identity и gRPC-профиль для mock-bank
+- [Имитация банка](services/bank/README.md) — HTTP API с проверкой пользователя через profile-service по gRPC
+- [Profile-service](services/profile-service/README.md) — Keycloak identity и gRPC-профиль для bank
 - [Поиск правил и pgvector](services/knowledge/README.md) — участник 4
 - [Веб-приложение и API для браузера](services/web/README.md) — участник 5
 

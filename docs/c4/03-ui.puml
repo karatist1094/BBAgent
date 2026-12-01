@@ -1,0 +1,24 @@
+@startuml
+title BBAgent  |  C4 · L3  |  Компоненты • Веб-интерфейс в браузере
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName SansSerif
+skinparam defaultFontColor #163047
+skinparam ArrowColor #536878
+skinparam packageStyle rectangle
+
+package "Веб-интерфейс · React / TypeScript" {
+rectangle "App\nСессия, чат и история запросов\n[Компонент]" as app #D1EBFF
+rectangle "Подписки EventSource\nОбновления по версии запуска\n[Компонент]" as updates #D1EBFF
+rectangle "PaymentCard\nРеквизиты, изменение, отмена и подпись\n[Компонент]" as card #D1EBFF
+rectangle "HTTP-клиент\nЗапросы с cookie и CSRF для изменений\n[Компонент]" as api #D1EBFF
+}
+rectangle "Web BFF · FastAPI\n[Соседний контейнер]" as web #E6E8EB
+
+app --> api : Входит и отправляет сообщение
+app --> updates : Открывает поток для активного запуска
+updates --> web : Подписывается · GET /runs/{id}/events
+app --> card : Передаёт платёж и версию
+card --> api : Запрашивает код, передаёт решение
+api --> web : Вызывает HTTP API
+@enduml

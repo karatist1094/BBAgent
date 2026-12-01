@@ -95,10 +95,10 @@ Celery — оно работает через порты, а инфрастру�
 └─────────────────────────┬────────────────────────────────────┘
                           │ validates access token and resolves
                           │ bank_client_id / roles from Keycloak
-         mock-bank ───────┘
+         bank ───────┘
 ```
 
-`mock-bank` передаёт `Authorization: Bearer ...` profile-service через
+`bank` передаёт `Authorization: Bearer ...` profile-service через
 внутренний gRPC `ResolveBankUser`. Только profile-service валидирует токен и
 читает банковскую привязку из Keycloak. Mock-bank не хранит пользователей,
 пароли или собственный каталог пользователей.
@@ -128,7 +128,7 @@ Celery — оно работает через порты, а инфрастру�
 - OAuth2/OIDC-аутентификация веб-кабинета, мобильного приложения и
   внутренних сервисов через Keycloak;
 - внутренний gRPC `ResolveBankUser` для проверки access token и получения
-  банковского контекста пользователя mock-bank;
+  банковского контекста пользователя bank;
 - проверка access-токена и извлечение пользователя/ролей;
 - просмотр и изменение собственного профиля;
 - закрытие аккаунта и восстановление в течение 15 дней;
@@ -187,7 +187,7 @@ profile-service/
     │   │   ├── celery/   # задачи и расписание
     │   │   ├── http/     # healthcheck, lifespan, middleware
     │   │   ├── keycloak/ # Keycloak email-операции и исключения
-    │   │   ├── grpc/     # внутренняя проверка пользователя для mock-bank
+    │   │   ├── grpc/     # внутренняя проверка пользователя для bank
     │   │   ├── security/ # проверка access-токенов и роли
     │   │   ├── smtp/     # SMTP и HTML-шаблоны писем
     │   │   └── users/
@@ -296,17 +296,17 @@ docker compose ps
 ```
 
 После запуска profile-service его Compose создаёт внутреннюю сеть
-`bbagent-profile-grpc`. Затем запустите mock-bank отдельным Compose:
+`bbagent-profile-grpc`. Затем запустите bank отдельным Compose:
 
 ```powershell
-cd ../mock-bank
+cd ../bank
 Copy-Item .env.example .env
 docker compose up -d --build
 ```
 
 Mock-bank будет доступен на `http://localhost:8002`, а внутри контейнера
 вызывает gRPC `backend:50051` по общей Docker-сети. Для локального запуска
-mock-bank вне Docker gRPC проброшен только на `127.0.0.1:50051`; на внешние
+bank вне Docker gRPC проброшен только на `127.0.0.1:50051`; на внешние
 сетевые интерфейсы он не публикуется.
 
 Проверка backend:
@@ -328,7 +328,7 @@ Health не проверяет Keycloak, Redis и RabbitMQ. Пока realm, кл
 Остановка:
 
 ```bash
-cd ../mock-bank
+cd ../bank
 docker compose down
 cd ../profile-service
 docker compose down
@@ -397,7 +397,7 @@ docker compose up -d --build --force-recreate celery_worker celery_beat backend
 
 | Атрибут | Пример | Назначение |
 |---|---|---|
-| `bank_client_id` | `2000000020` | ID клиента/tenant в mock-bank |
+| `bank_client_id` | `2000000020` | ID клиента/tenant в bank |
 | `bank_user_id` | `30700047` | Бизнес-ID создателя/подписанта документа |
 | `position_id` | `1100000025` | Бизнес-ID должности подписанта |
 | `sign_limit` | `5000.00` | Максимальная сумма подписи |
@@ -557,19 +557,19 @@ curl -H "Authorization: Bearer $TOKEN" \
 | `CLIENT_USER` | банковский клиент: чтение и подготовка черновиков |
 | `CLIENT_ACCOUNTANT` | банковский бухгалтер: чтение, черновики и подпись в пределах лимита |
 | `CLIENT_ADMIN` | администратор клиента; включает право подписи |
-| `BANK_ADMIN` | доступ к mock-bank control API |
+| `BANK_ADMIN` | доступ к bank control API |
 | `AI_AGENT` | сервисный субъект агента; без права подписи |
 
 Роли `free`, `standard` и `ultima` — тарифные уровни платформы. Сам
 `profile-service` не ограничивает тарифными ролями пользовательские ручки:
 он хранит роли и проверяет `admin`. Банковские бизнес-роли и привязка
-`bank_client_id` проверяются mock-bank по ответу gRPC profile-service.
+`bank_client_id` проверяются bank по ответу gRPC profile-service.
 
 Новый пользователь создаётся **без тарифной роли**: после регистрации
 администратор назначает `free`, `standard` или `ultima`. Роль `admin`
 назначается только доверенным лицам и не снимается через API.
 
-### gRPC identity для mock-bank
+### gRPC identity для bank
 
 `ProfileIdentity.ResolveBankUser` — внутренний gRPC-контракт
 (`app/infrastructure/grpc/generated/profile_identity.proto`). Mock-bank вызывает

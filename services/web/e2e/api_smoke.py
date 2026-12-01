@@ -1,4 +1,5 @@
 """Run from services/web with python -m e2e.api_smoke."""
+import json
 import os
 
 from fastapi.testclient import TestClient
@@ -121,17 +122,30 @@ def main():
     # Verify OTP URL derivation from BBAGENT_BANK_URL and explicit BBAGENT_BANK_OTP_URL
     orig_bank_url = web_app.BANK_URL
     try:
-        web_app.BANK_URL = "http://mock-bank:8000"
+        web_app.BANK_URL = "http://bank:8000"
         os.environ.pop("BBAGENT_BANK_OTP_URL", None)
         os.environ.pop("BBAGENT_OTP_URL", None)
         url, is_bank = web_app._resolve_otp_target("2000000020", "1001")
-        assert url == "http://mock-bank:8000/api/v1/clients/2000000020/documents/1001/otp" and is_bank
-        os.environ["BBAGENT_BANK_OTP_URL"] = "http://mock-bank:8000/api/v1/clients/{client_id}/documents/{document_id}/otp"
+        assert url == "http://bank:8000/api/v1/clients/2000000020/documents/1001/otp" and is_bank
+        os.environ["BBAGENT_BANK_OTP_URL"] = "http://bank:8000/api/v1/clients/{client_id}/documents/{document_id}/otp"
         url2, is_bank2 = web_app._resolve_otp_target("2000000020", "1001")
         assert url2 == url and is_bank2
     finally:
         web_app.BANK_URL = orig_bank_url
         os.environ.pop("BBAGENT_BANK_OTP_URL", None)
+    original_brokers = web_app.BROKERS
+    try:
+        web_app.BROKERS = "unused-in-test:9092"
+        resumed = chat("Почему ты так решил?", "test-kafka-resume", source["run_id"])
+        event = json.loads(DB.execute("SELECT body FROM outbox ORDER BY rowid DESC LIMIT 1").fetchone()[0])
+        assert event["run_id"] == resumed["run_id"]
+        assert event["payload"]["continuation_id"] == source["run_id"]
+        other_csrf = other.get("/session").json()["csrf"]
+        foreign = other.post("/chat", headers={"X-CSRF-Token": other_csrf, "Idempotency-Key": "test-foreign-run"},
+                             json={"message": "Почему?", "continuation_id": source["run_id"]})
+        assert foreign.status_code == 404
+    finally:
+        web_app.BROKERS = original_brokers
     print("BFF smoke passed")
 
 
