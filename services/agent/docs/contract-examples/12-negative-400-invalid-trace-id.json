@@ -1,0 +1,37 @@
+{
+  "id": "12-negative-400-invalid-trace-id",
+  "title": "Blank trace_id triggers validation_error and gen-<uuid> fallback rule",
+  "contract_status": "PROPOSED_I1",
+  "expected_http_status": 400,
+  "headers": {
+    "Content-Type": "application/json",
+    "X-Service-Token": "local-dev-token"
+  },
+  "request": {
+    "schema_version": 1,
+    "run_id": "r1",
+    "step_id": "s2",
+    "trace_id": "   ",
+    "message": "Сколько у меня денег?",
+    "history": [],
+    "observations": [],
+    "allowed_actions": [
+      "bank_read",
+      "answer"
+    ]
+  },
+  "trace_id_assertion": "matches ^gen-[0-9a-f-]{36}$ when X-Trace-Id header is absent",
+  "expected_response": {
+    "code": "validation_error",
+    "message": "Request validation failed",
+    "trace_id": "gen-00000000-0000-4000-8000-000000000002",
+    "step_id": "s2",
+    "retryable": false,
+    "details": [
+      {
+        "field": "trace_id",
+        "reason": "must not be blank and must match ^[A-Za-z0-9._:/-]{1,128}$"
+      }
+    ]
+  }
+}

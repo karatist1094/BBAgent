@@ -1,0 +1,48 @@
+{
+  "id": "16-error-504-model-timeout",
+  "title": "LLM provider timeout returns 504 model_timeout with retryable=true",
+  "contract_status": "PROPOSED_I1",
+  "expected_http_status": 504,
+  "headers": {
+    "Content-Type": "application/json",
+    "X-Service-Token": "local-dev-token"
+  },
+  "request": {
+    "schema_version": 1,
+    "run_id": "r1",
+    "step_id": "s2",
+    "trace_id": "t-504-1",
+    "message": "Заплати Агро 300 BYN",
+    "history": [],
+    "observations": [
+      {
+        "id": "obs1",
+        "candidates": [
+          {
+            "id": "c1",
+            "name": "Агро-Плюс"
+          },
+          {
+            "id": "c2",
+            "name": "Агро Сервис"
+          }
+        ]
+      }
+    ],
+    "allowed_actions": [
+      "clarify",
+      "answer"
+    ]
+  },
+  "simulation": {
+    "type": "model_timeout"
+  },
+  "expected_response": {
+    "code": "model_timeout",
+    "message": "LLM provider request timed out",
+    "trace_id": "t-504-1",
+    "step_id": "s2",
+    "retryable": true,
+    "details": []
+  }
+}
