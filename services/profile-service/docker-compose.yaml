@@ -1,0 +1,260 @@
+﻿name: profile-service
+
+x-core-config: &core-config
+  restart: unless-stopped
+  stop_grace_period: 30s
+  networks:
+    - network
+
+x-options-config: &options-config
+  restart: no
+  networks:
+    - network
+
+
+services:
+  backend:
+    <<: *core-config
+    build:
+      context: backend
+      dockerfile: Dockerfile
+      tags:
+        - ${PROJECT_NAME}_backend:${PROJECT_VERSION}
+    container_name: ${PROJECT_NAME}_backend
+    labels:
+      - project=${PROJECT_NAME}
+      - version=${PROJECT_VERSION}
+    env_file:
+      - .env
+    ports:
+      - "${APP_SERVER_PORT}:8000"
+    depends_on:
+      keycloak:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app
+      - /app/.venv
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      retries: 3
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+
+
+  kc_postgres:
+    <<: *core-config
+    image: postgres:18-alpine
+    container_name: ${PROJECT_NAME}_kc_postgres
+    ports:
+      - "${KC_DB_PORT}:5432"
+    environment:
+      - POSTGRES_USER=${KC_DB_USER}
+      - POSTGRES_PASSWORD=${KC_DB_PASS}
+      - POSTGRES_DB=${KC_DB_NAME}
+      - POSTGRES_INITDB_ARGS=--encoding=UTF8
+    volumes:
+      - kc_postgres_volume:/var/lib/postgresql
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U ${KC_DB_USER} -d ${KC_DB_NAME} || exit 1" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  keycloak:
+    <<: *core-config
+    image: keycloak/keycloak:26.0
+    container_name: ${PROJECT_NAME}_keycloak
+    command: start-dev
+    ports:
+      - "${KC_PORT}:8080"
+      - "${KC_HEALTH_PORT}:9000"
+    environment:
+      - KC_HOSTNAME=http://localhost:${KC_PORT}
+      - KC_BOOTSTRAP_ADMIN_USERNAME=${KC_ADMIN_USERNAME}
+      - KC_BOOTSTRAP_ADMIN_PASSWORD=${KC_ADMIN_PASSWORD}
+      - KC_DB=postgres
+      - KC_DB_URL=jdbc:postgresql://${KC_DB_HOST}:5432/${KC_DB_NAME}
+      - KC_DB_USERNAME=${KC_DB_USER}
+      - KC_DB_PASSWORD=${KC_DB_PASS}
+      - KC_HTTP_ENABLED=true
+      - KC_HEALTH_ENABLED=true
+#    volumes:
+#      - ./keycloak-export:/tmp/export
+#      - ./keycloak/import:/opt/keycloak/data/import
+    depends_on:
+      kc_postgres:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD-SHELL", "exec 3<>/dev/tcp/localhost/9000 && echo -e 'GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 && cat <&3 | grep -q '200 OK'" ]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+  redis:
+    <<: *core-config
+    image: redis:8.0-alpine
+    container_name: ${PROJECT_NAME}_redis
+    command: redis-server --requirepass ${REDIS_PASS}
+    ports:
+      - "${REDIS_PORT}:6379"
+    volumes:
+      - redis_volume:/data
+    environment:
+      - REDIS_PASS=${REDIS_PASS}
+    healthcheck:
+      test: [ "CMD-SHELL", "redis-cli -a ${REDIS_PASS} ping || exit 1" ]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  rabbitmq:
+    <<: *core-config
+    image: rabbitmq:3.8.14-management-alpine
+    container_name: ${PROJECT_NAME}_rabbitmq
+    ports:
+      - "${RABBITMQ_ADMIN_PORT}:15672"
+      - "${RABBITMQ_PORT}:5672"
+    environment:
+      - RABBITMQ_DEFAULT_USER=${RABBITMQ_USER}
+      - RABBITMQ_DEFAULT_PASS=${RABBITMQ_PASSWORD}
+    volumes:
+      - rabbitmq_volume:/var/lib/rabbitmq
+    healthcheck:
+      test: [ "CMD", "rabbitmqctl", "status" ]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  celery_worker:
+    <<: *core-config
+    build:
+      context: backend
+      dockerfile: Dockerfile
+      tags:
+        - ${PROJECT_NAME}_backend:${PROJECT_VERSION}
+    container_name: ${PROJECT_NAME}_celery_worker
+    entrypoint: /app/.venv/bin/celery
+    command: -A app.infrastructure.celery.utils:celery_worker worker --loglevel=info --concurrency=2
+    env_file:
+      - .env
+    volumes:
+      - celery_worker_volume:/app/data
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD-SHELL", "/app/.venv/bin/celery -A app.infrastructure.celery.utils:celery_worker inspect ping -d celery@$$HOSTNAME || exit 1" ]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  celery_beat:
+    <<: *core-config
+    build:
+      context: backend
+      dockerfile: Dockerfile
+      tags:
+        - ${PROJECT_NAME}_backend:${PROJECT_VERSION}
+    container_name: ${PROJECT_NAME}_celery_beat
+    entrypoint: /app/.venv/bin/celery
+    command: -A app.infrastructure.celery.utils:celery_worker beat --loglevel=info
+    env_file:
+      - .env
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - celery_beat_volume:/app/data
+
+  redisinsight:
+    <<: *options-config
+    image: redislabs/redisinsight:3.8.0
+    container_name: ${PROJECT_NAME}_redisinsight
+    ports:
+      - "${RI_PORT}:5540"
+    volumes:
+      - redisinsight_volume:/data
+    profiles:
+      - ri
+
+  pgadmin:
+    <<: *options-config
+    image: dpage/pgadmin4:9.17
+    container_name: ${PROJECT_NAME}_pgadmin
+    ports:
+      - "${PGADMIN_PORT}:80"
+    environment:
+      - PGADMIN_DEFAULT_EMAIL=${PGADMIN_EMAIL}
+      - PGADMIN_DEFAULT_PASSWORD=${PGADMIN_PASS}
+    volumes:
+      - pgadmin_volume:/var/lib/pgadmin
+    profiles:
+      - pg
+
+  celery_flower:
+    <<: *options-config
+    build:
+      context: backend
+      dockerfile: Dockerfile
+      tags:
+        - ${PROJECT_NAME}_backend:${PROJECT_VERSION}
+    container_name: ${PROJECT_NAME}_celery_flower
+    entrypoint: /app/.venv/bin/celery
+    command: -A app.infrastructure.celery.utils:celery_worker flower --port=5555
+    ports:
+      - "${FLOWER_PORT}:5555"
+    env_file:
+      - .env
+    environment:
+      - FLOWER_BASIC_AUTH=${FLOWER_USER}:${FLOWER_PASSWORD}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - celery_flower_volume:/app/data
+    profiles:
+      - fl
+
+
+networks:
+  network:
+    driver: bridge
+    name: ${PROJECT_NAME}_network
+
+
+volumes:
+  kc_postgres_volume:
+    name: ${PROJECT_NAME}_kc_postgres_volume
+  redis_volume:
+    name: ${PROJECT_NAME}_redis_volume
+  redisinsight_volume:
+    name: ${PROJECT_NAME}_redisinsight_volume
+  pgadmin_volume:
+    name: ${PROJECT_NAME}_pgadmin_volume
+  rabbitmq_volume:
+    name: ${PROJECT_NAME}_rabbitmq_volume
+  celery_flower_volume:
+    name: ${PROJECT_NAME}_celery_flower_volume
+  celery_beat_volume:
+    name: ${PROJECT_NAME}_celery_beat_volume
+  celery_worker_volume:
+    name: ${PROJECT_NAME}_celery_worker_volume
+
+
+
+
+
+
