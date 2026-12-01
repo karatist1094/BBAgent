@@ -9,7 +9,7 @@ from app.common.configs.logger import setup_logger
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     setup_logger()
 
     logger.info(

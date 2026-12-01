@@ -63,7 +63,6 @@ async def _current(
 
     request.state.user_context = UserContext(
         user_id=dto.sub,
-        roles=dto.realm_access.roles,
         username=dto.preferred_username,
     )
 
@@ -86,33 +85,6 @@ async def get_current(
 
 
 @inject
-async def get_current_free(
-    request: Request,
-    keycloak_openid: FromDishka[KeycloakOpenID],
-    access_token: str = Depends(get_token),
-) -> TokenInfoDTO:
-    return await _current(request, keycloak_openid, access_token, RolesEnum.FREE)
-
-
-@inject
-async def get_current_standard(
-    request: Request,
-    keycloak_openid: FromDishka[KeycloakOpenID],
-    access_token: str = Depends(get_token),
-) -> TokenInfoDTO:
-    return await _current(request, keycloak_openid, access_token, RolesEnum.STANDARD)
-
-
-@inject
-async def get_current_ultima(
-    request: Request,
-    keycloak_openid: FromDishka[KeycloakOpenID],
-    access_token: str = Depends(get_token),
-) -> TokenInfoDTO:
-    return await _current(request, keycloak_openid, access_token, RolesEnum.ULTIMA)
-
-
-@inject
 async def get_current_admin(
     request: Request,
     keycloak_openid: FromDishka[KeycloakOpenID],
@@ -122,7 +94,3 @@ async def get_current_admin(
 
 
 CurrentUser = Annotated[TokenInfoDTO, Depends(get_current)]
-CurrentFree = Annotated[TokenInfoDTO, Depends(get_current_free)]
-CurrentStandard = Annotated[TokenInfoDTO, Depends(get_current_standard)]
-CurrentUltima = Annotated[TokenInfoDTO, Depends(get_current_ultima)]
-CurrentAdmin = Annotated[TokenInfoDTO, Depends(get_current_admin)]

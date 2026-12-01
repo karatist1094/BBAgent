@@ -56,7 +56,7 @@ class AdminPermission(BasePermission):
     message = "Admin authorization required"
 
     async def has_permission(
-        self, source: Any, info: Info, **kwargs: Any
+        self, _source: Any, info: Info, **kwargs: Any
     ) -> bool | Awaitable[bool]:
         user: TokenInfoDTO = info.context.get("user", None)
 

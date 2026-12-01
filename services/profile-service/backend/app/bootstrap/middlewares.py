@@ -10,8 +10,6 @@ MIDDLEWARES = (
     LoggerMiddleware,
 )
 
-ADMIN_MIDDLEWARES = MIDDLEWARES
-
 
 def setup_middlewares(app: FastAPI) -> None:
     for middleware in MIDDLEWARES:
@@ -19,5 +17,5 @@ def setup_middlewares(app: FastAPI) -> None:
 
 
 def setup_admin_middlewares(admin_app: FastAPI) -> None:
-    for middleware in ADMIN_MIDDLEWARES:
+    for middleware in MIDDLEWARES:
         admin_app.add_middleware(middleware)

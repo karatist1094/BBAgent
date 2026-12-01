@@ -12,5 +12,4 @@ class TokenInfoDTO(BaseDTO):
 
     sub: str
     preferred_username: str | None = None
-    given_name: str | None = None
     realm_access: RealmAccessDTO

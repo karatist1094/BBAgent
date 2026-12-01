@@ -397,7 +397,6 @@ Compose дополнительно читает корневой `.env` для �
 | `ENVIRONMENT` | `dev`, `test` или `prod`; в `test` отключаются SMTP и логирование |
 | `PROJECT_NAME` | Машиночитаемое имя для Compose, контейнеров и логов (`bba_profile_service`) |
 | `PROJECT_NAME_STR` | Отображаемое имя в OpenAPI (`BBA Profile-Service`) |
-| `PROJECT_AUTHOR` | Автор проекта |
 | `PROJECT_VERSION` | Версия сервиса (`1.0.0` в dev) |
 | `APP_SERVER_PORT` | Внешний порт backend, по умолчанию `8001` |
 | `APP_TIMEOUT` | Таймаут HTTP-запроса в секундах, по умолчанию `15` |

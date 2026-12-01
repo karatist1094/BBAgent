@@ -17,10 +17,6 @@ class RedisConfig(BaseConfig):
         )
 
     @property
-    def app_db_url(self) -> str:
-        return self._url(self.REDIS_APP_DB)
-
-    @property
     def rate_db_url(self) -> str:
         return self._url(self.REDIS_RATE_DB)
 
