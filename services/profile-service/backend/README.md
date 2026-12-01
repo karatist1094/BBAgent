@@ -43,6 +43,7 @@ backend/
 │   │   ├── celery/                 # задачи и расписание
 │   │   ├── http/                   # healthcheck, lifespan, middleware
 │   │   ├── keycloak/               # Keycloak email-операции
+│   │   ├── grpc/                   # profile identity API для mock-bank
 │   │   ├── security/               # проверка access-токенов
 │   │   ├── smtp/                   # SMTP и шаблоны писем
 │   │   └── users/

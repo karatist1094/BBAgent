@@ -11,8 +11,7 @@ RUN uv sync --frozen
 
 COPY . .
 
-EXPOSE 8000
+EXPOSE 8000 50051
 
 ENTRYPOINT ["uv", "run", "uvicorn", "app.main:app"]
 CMD ["--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
-

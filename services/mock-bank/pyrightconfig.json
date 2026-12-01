@@ -1,0 +1,22 @@
+{
+  "include": ["app"],
+
+  "exclude": [
+    "**/__pycache__",
+    "**/.pytest_cache",
+    "**/.ruff_cache",
+    "**/.mypy_cache",
+    "**/.venv",
+    "**/data/*.sqlite*",
+    "**/node_modules"
+  ],
+
+  "venvPath": ".",
+  "venv": ".venv",
+
+  "typeCheckingMode": "standard",
+
+  "reportMissingImports": true,
+  "reportMissingTypeStubs": false,
+  "reportCallIssue": "none"
+}

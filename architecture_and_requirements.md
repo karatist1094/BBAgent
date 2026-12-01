@@ -367,7 +367,7 @@ async def run(session, user_msg):
 
 ### 4.7 Mock Bank API
 
-Отдельный FastAPI-сервис со своим OpenAPI (Swagger на `/docs`), токен-аутентификацией и `Idempotency-Key`.
+Отдельный FastAPI mock-сервис со своим OpenAPI (Swagger на `/docs`) и `Idempotency-Key`. HTTP Bearer token валидируется profile-service по gRPC `ResolveBankUser`; банковский `client_id`, `signerId` и права берутся из Keycloak-профиля. Исполнение моделируется отдельным статусом после приёма документа банком.
 
 | Метод и путь | Назначение |
 |---|---|

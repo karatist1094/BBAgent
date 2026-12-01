@@ -64,8 +64,10 @@ BBAgent — платформа для бизнес-банкинга, в кото
 - read-only GraphQL-запросы к пользователям для backoffice;
 - фоновые задачи: письма и очистка неактивных аккаунтов.
 
-Сервис является общим identity-контуром: банковские сервисы BBAgent доверяют
-его токенам и используют realm-роли для разграничения возможностей. При этом
+Сервис является общим identity-контуром. Mock-bank передаёт сюда Bearer token
+по gRPC; profile-service проверяет его подпись/срок в Keycloak, проверяет
+активность пользователя и возвращает его realm-роли и привязку к банковскому
+клиенту из Keycloak attributes. При этом
 `profile-service` не принимает решения о выдаче кредитов, не проводит платежи
 и не заменяет KYC/AML-контур платформы.
 
@@ -83,28 +85,23 @@ Celery — оно работает через порты, а инфрастру�
        │            └───────────────┬──────────────────┘
        │  Bearer token              │ Admin API
        v                            v
-┌─────────────────────────────────────────────────────────────┐
-│                 profile-service backend                     │
-│                                                             │
-│  incoming adapters            application core              │
-│  ┌──────────────────┐        ┌────────────────────┐         │
-│  │ REST /api/v1     │───────>│ use cases          │         │
-│  │ Admin REST       │        │ ports (ABC)        │         │
-│  │ GraphQL /admin   │        │ facades            │         │
-│  │ Celery admin     │        └─────────┬──────────┘         │
-│  └──────────────────┘                  │                    │
-│                              outgoing adapters              │
-│                   ┌────────────────────┼──────────────────┐ │
-│                   v                    v                  v │
-│             Keycloak Admin          SMTP              Celery│
-│             Keycloak OpenID                     RabbitMQ    │
-│                                                  Redis      │
-└─────────────────────────────────────────────────────────────┘
-              ▲
-              │ identity-контур: пользователи, роли, сессии
-              │
-   BBAgent domains: счета, платежи, аналитика, AI-агент
+┌──────────────────────────────────────────────────────────────┐
+│                  profile-service backend                     │
+│  REST /api/v1 · Admin REST · GraphQL · gRPC ResolveBankUser   │
+│                         │                                    │
+│                  use cases / ports                            │
+│                         │                                    │
+│       Keycloak Admin/OpenID · SMTP · Celery/RabbitMQ · Redis  │
+└─────────────────────────┬────────────────────────────────────┘
+                          │ validates access token and resolves
+                          │ bank_client_id / roles from Keycloak
+         mock-bank ───────┘
 ```
+
+`mock-bank` передаёт `Authorization: Bearer ...` profile-service через
+внутренний gRPC `ResolveBankUser`. Только profile-service валидирует токен и
+читает банковскую привязку из Keycloak. Mock-bank не хранит пользователей,
+пароли или собственный каталог пользователей.
 
 Ключевые принципы:
 
@@ -130,6 +127,8 @@ Celery — оно работает через порты, а инфрастру�
 - регистрация пользователей BBAgent в Keycloak;
 - OAuth2/OIDC-аутентификация веб-кабинета, мобильного приложения и
   внутренних сервисов через Keycloak;
+- внутренний gRPC `ResolveBankUser` для проверки access token и получения
+  банковского контекста пользователя mock-bank;
 - проверка access-токена и извлечение пользователя/ролей;
 - просмотр и изменение собственного профиля;
 - закрытие аккаунта и восстановление в течение 15 дней;
@@ -188,6 +187,7 @@ profile-service/
     │   │   ├── celery/   # задачи и расписание
     │   │   ├── http/     # healthcheck, lifespan, middleware
     │   │   ├── keycloak/ # Keycloak email-операции и исключения
+    │   │   ├── grpc/     # внутренняя проверка пользователя для mock-bank
     │   │   ├── security/ # проверка access-токенов и роли
     │   │   ├── smtp/     # SMTP и HTML-шаблоны писем
     │   │   └── users/
@@ -227,6 +227,8 @@ profile-service/
 |---|---:|
 | Backend снаружи | 8001 |
 | Backend внутри контейнера | 8000 |
+| Profile identity gRPC (localhost only + Docker network) | 50051 |
+| Mock bank HTTP | 8002 |
 | Keycloak | 8080 |
 | Keycloak health | 9000 |
 | PostgreSQL Keycloak | 5433 |
@@ -293,6 +295,20 @@ docker compose up -d --build
 docker compose ps
 ```
 
+После запуска profile-service его Compose создаёт внутреннюю сеть
+`bbagent-profile-grpc`. Затем запустите mock-bank отдельным Compose:
+
+```powershell
+cd ../mock-bank
+Copy-Item .env.example .env
+docker compose up -d --build
+```
+
+Mock-bank будет доступен на `http://localhost:8002`, а внутри контейнера
+вызывает gRPC `backend:50051` по общей Docker-сети. Для локального запуска
+mock-bank вне Docker gRPC проброшен только на `127.0.0.1:50051`; на внешние
+сетевые интерфейсы он не публикуется.
+
 Проверка backend:
 
 ```bash
@@ -312,6 +328,9 @@ Health не проверяет Keycloak, Redis и RabbitMQ. Пока realm, кл
 Остановка:
 
 ```bash
+cd ../mock-bank
+docker compose down
+cd ../profile-service
 docker compose down
 ```
 
@@ -345,7 +364,12 @@ docker compose up -d --build --force-recreate celery_worker celery_beat backend
    - `free`;
    - `standard`;
    - `ultima`;
-   - `admin`.
+   - `admin`;
+   - `CLIENT_USER`;
+   - `CLIENT_ACCOUNTANT`;
+   - `CLIENT_ADMIN`;
+   - `BANK_ADMIN`;
+   - `AI_AGENT`.
 3. Создайте клиент `KC_CLIENT_ID` (`bba-profile-service-client`):
    - OpenID Connect;
    - Client authentication: ON (для Swagger/dev);
@@ -368,6 +392,28 @@ docker compose up -d --build --force-recreate celery_worker celery_beat backend
    нужно для административного REST, GraphQL и Celery API.
 6. Настройте email в realm Keycloak, если нужны письма смены пароля.
 7. Убедитесь, что секреты клиентов в Keycloak и `backend/.env` совпадают.
+
+Для банковского пользователя в Keycloak заполните атрибуты профиля:
+
+| Атрибут | Пример | Назначение |
+|---|---|---|
+| `bank_client_id` | `2000000020` | ID клиента/tenant в mock-bank |
+| `bank_user_id` | `30700047` | Бизнес-ID создателя/подписанта документа |
+| `position_id` | `1100000025` | Бизнес-ID должности подписанта |
+| `sign_limit` | `5000.00` | Максимальная сумма подписи |
+| `signature_level` | `FIRST` | Уровень подписи для аудита |
+
+В текущем MVP атрибуты задаются в Keycloak Admin Console; self-service API для
+смены tenant/подписанта нет. Назначайте атрибуты и роли администратором, а не
+из запроса пользователя.
+`CLIENT_ACCOUNTANT` и `CLIENT_ADMIN` дают право подписи; `CLIENT_USER` может
+читать профиль и готовить черновики без подписи. `BANK_ADMIN` открывает
+mock-control API. Роль `admin` остаётся администратором profile-service.
+
+gRPC использует service account `KC_ADMIN_ID` для чтения Keycloak-профиля и
+проверяет access token с помощью `KC_CLIENT_ID`. Mock-bank сам JWT не декодирует,
+а доверяет ответу profile-service по внутренней Docker-сети. Для production
+межсервисный gRPC-канал следует защитить TLS/mTLS.
 
 Для production рекомендуется отдельный public SPA-клиент с PKCE, а
 `KC_CLIENT_ID` использовать для Swagger/backoffice. Не встраивайте
@@ -400,6 +446,8 @@ Compose дополнительно читает корневой `.env` для �
 | `PROJECT_VERSION` | Версия сервиса (`1.0.0` в dev) |
 | `APP_SERVER_PORT` | Внешний порт backend, по умолчанию `8001` |
 | `APP_TIMEOUT` | Таймаут HTTP-запроса в секундах, по умолчанию `15` |
+| `PROFILE_GRPC_HOST` | Адрес bind identity gRPC (`0.0.0.0` в Compose) |
+| `PROFILE_GRPC_PORT` | Порт identity gRPC (`50051`) |
 
 ### Keycloak
 
@@ -506,15 +554,33 @@ curl -H "Authorization: Bearer $TOKEN" \
 | `standard` | расширенный уровень для малого бизнеса |
 | `ultima` | максимальный уровень доступа BBAgent |
 | `admin` | доступ к административному REST, GraphQL и Celery API |
+| `CLIENT_USER` | банковский клиент: чтение и подготовка черновиков |
+| `CLIENT_ACCOUNTANT` | банковский бухгалтер: чтение, черновики и подпись в пределах лимита |
+| `CLIENT_ADMIN` | администратор клиента; включает право подписи |
+| `BANK_ADMIN` | доступ к mock-bank control API |
+| `AI_AGENT` | сервисный субъект агента; без права подписи |
 
 Роли `free`, `standard` и `ultima` — тарифные уровни платформы. Сам
-`profile-service` не ограничивает ими пользовательские ручки: он только
-хранит роли и проверяет `admin`. Банковские сервисы BBAgent используют эти
-realm-роли для авторизации своих функций.
+`profile-service` не ограничивает тарифными ролями пользовательские ручки:
+он хранит роли и проверяет `admin`. Банковские бизнес-роли и привязка
+`bank_client_id` проверяются mock-bank по ответу gRPC profile-service.
 
 Новый пользователь создаётся **без тарифной роли**: после регистрации
 администратор назначает `free`, `standard` или `ultima`. Роль `admin`
 назначается только доверенным лицам и не снимается через API.
+
+### gRPC identity для mock-bank
+
+`ProfileIdentity.ResolveBankUser` — внутренний gRPC-контракт
+(`app/infrastructure/grpc/generated/profile_identity.proto`). Mock-bank вызывает
+его для каждого запроса с `authorization: Bearer <access_token>` и
+`x-request-id`. Сервис валидирует access token через Keycloak, проверяет
+`enabled` и возвращает `sub`, realm roles и банковские атрибуты из Keycloak.
+
+Неизвестный/просроченный токен возвращает gRPC `UNAUTHENTICATED`; пользователь
+без `bank_client_id` — `PERMISSION_DENIED`. Сетевой сбой Keycloak/profile
+передаётся банку как `UNAVAILABLE`. Порт по умолчанию `50051` слушает Docker
+network; Compose публикует его только на loopback `127.0.0.1` для dev.
 
 ### Logout
 

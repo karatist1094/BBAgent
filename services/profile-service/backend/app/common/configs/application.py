@@ -9,6 +9,8 @@ class ApplicationConfig(BaseConfig):
     PROJECT_NAME: str = "project"
     PROJECT_VERSION: str = "0.0.0"
     APP_TIMEOUT: int = 15
+    PROFILE_GRPC_HOST: str = "0.0.0.0"
+    PROFILE_GRPC_PORT: int = 50051
 
     @property
     def is_test(self) -> bool:

@@ -26,8 +26,17 @@ services:
       - version=${PROJECT_VERSION}
     env_file:
       - .env
+    environment:
+      PROFILE_GRPC_HOST: 0.0.0.0
+      PROFILE_GRPC_PORT: 50051
     ports:
       - "${APP_SERVER_PORT}:8000"
+      - "127.0.0.1:${PROFILE_GRPC_PORT:-50051}:50051"
+    expose:
+      - "50051"
+    networks:
+      - network
+      - grpc-network
     depends_on:
       keycloak:
         condition: service_healthy
@@ -233,6 +242,9 @@ networks:
   network:
     driver: bridge
     name: ${PROJECT_NAME}_network
+  grpc-network:
+    driver: bridge
+    name: bbagent-profile-grpc
 
 
 volumes:
@@ -252,9 +264,6 @@ volumes:
     name: ${PROJECT_NAME}_celery_beat_volume
   celery_worker_volume:
     name: ${PROJECT_NAME}_celery_worker_volume
-
-
-
 
 
 

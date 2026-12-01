@@ -1,0 +1,23 @@
+syntax = "proto3";
+
+package bbagent.profile.v1;
+
+service ProfileIdentity {
+  // Validates the supplied Keycloak access token and resolves bank-scoped
+  // identity attributes from the Keycloak user record.
+  rpc ResolveBankUser(ResolveBankUserRequest) returns (BankUserContext);
+}
+
+message ResolveBankUserRequest {}
+
+message BankUserContext {
+  string user_id = 1;
+  string username = 2;
+  int64 bank_client_id = 3;
+  int64 bank_user_id = 4;
+  int64 position_id = 5;
+  repeated string roles = 6;
+  string sign_limit = 7;
+  string signature_level = 8;
+  bool can_sign = 9;
+}
