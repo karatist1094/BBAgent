@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BBAgent — Платёж MX</title>
+  <link rel="stylesheet" href="/mx-assets/style.css">
+  <script defer src="/mx-assets/app.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <strong>BBAgent</strong>
+    <span>Межбанковские платежи</span>
+    <button id="logout" class="secondary" hidden>Выйти</button>
+  </header>
+  <main>
+    <p id="feedback" role="status" hidden></p>
+    <section id="login-pane" class="panel login">
+      <h1>Платёж MX</h1>
+      <p>Локальный демостенд с синтетическими реквизитами.</p>
+      <form id="login-form">
+        <label>Роль<select name="role"><option value="director">Директор</option><option value="accountant">Бухгалтер</option></select></label>
+        <label>Пароль<input name="password" type="password" minlength="12" required autocomplete="current-password"></label>
+        <button type="submit">Войти</button>
+      </form>
+    </section>
+    <div id="workspace" class="workspace" hidden>
+      <section class="panel">
+        <h1>Платёж MX</h1>
+        <form id="payment-form">
+          <label>Счёт списания<select id="account" name="payer_iban" required></select></label>
+          <label>Получатель<select id="recipient" name="recipient_id" required></select></label>
+          <label>Сумма, BYN<input name="amount" inputmode="decimal" value="1500.00" maxlength="12" required></label>
+          <label>Назначение<textarea name="purpose" maxlength="210" rows="3" required>Оплата по договору поставки</textarea></label>
+          <div class="actions">
+            <button type="submit" id="create">Создать черновик</button>
+            <button type="button" class="secondary" id="edit" hidden>Сохранить правки</button>
+          </div>
+        </form>
+        <h2>Последние платежи</h2>
+        <ul id="recent" class="plain"></ul>
+      </section>
+      <section id="card" class="panel card" hidden>
+        <h2 id="document-title">Документ</h2>
+        <p id="status" class="status"></p>
+        <dl id="details"></dl>
+        <div class="actions">
+          <button id="otp" hidden>Запросить SMS-код</button>
+          <button id="sms" class="secondary" hidden>Открыть тестовое SMS</button>
+          <button id="cancel" class="secondary" hidden>Отменить черновик</button>
+          <button id="repeat" class="secondary" hidden>Повторить платёж</button>
+        </div>
+        <p id="sms-message" aria-live="polite" hidden></p>
+        <form id="sign-form" hidden>
+          <label>Одноразовый код<input name="code" required inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"></label>
+          <button type="submit">Подписать и отправить</button>
+        </form>
+        <form id="review-form" hidden>
+          <p>Внесите реквизиты тестового документа для решения по приостановке.</p>
+          <label>Основание<select name="evidence_type"><option value="contract">Договор</option><option value="invoice">Счёт-фактура</option><option value="payment_basis">Подтверждение основания</option></select></label>
+          <label>Номер документа<input name="reference" maxlength="64" required></label>
+          <div class="actions">
+            <button type="submit" name="approved" value="true">Одобрить</button>
+            <button type="submit" name="approved" value="false" class="secondary">Отклонить</button>
+          </div>
+        </form>
+        <button id="why" class="secondary" type="button">Почему такой статус?</button>
+        <p id="explanation" hidden></p>
+        <h3>История статусов</h3>
+        <ol id="timeline"></ol>
+        <h3>Сообщения MX</h3>
+        <ul id="messages" class="plain"></ul>
+        <h3>Проводки</h3>
+        <ul id="bookings" class="plain"></ul>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
