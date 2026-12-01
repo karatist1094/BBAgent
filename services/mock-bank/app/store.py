@@ -16,6 +16,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from app.errors import BankError
+from app.mx.engine import MxEngine
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_SEED_PATH = ROOT / "data" / "seed.json"
@@ -155,6 +156,7 @@ class BankStore:
         self.otp_code = otp_code or os.getenv("BANK_OTP_CODE", "123456")
         self.otp_ttl_seconds = max(1, int(os.getenv("BANK_OTP_TTL_SECONDS", "300")))
         self._lock = threading.RLock()
+        self.mx = MxEngine()
         self._seed = json.loads(self.seed_path.read_text(encoding="utf-8"))
         self.clients = {int(client["id"]): client for client in self._seed["clients"]}
         self.counterparties = {
@@ -268,6 +270,7 @@ class BankStore:
                 ON transactions(account_number, transaction_date);
             """
         )
+        self.mx.create_schema(self.connection)
 
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
@@ -303,6 +306,7 @@ class BankStore:
 
     def reset(self, scenario: str = "archive") -> dict[str, Any]:
         with self._transaction() as db:
+            self.mx.clear_state(db)
             for table in (
                 "transactions",
                 "audit_events",
@@ -760,6 +764,17 @@ class BankStore:
                 },
             )
             updated = db.execute("SELECT * FROM documents WHERE id=?", (document_id,)).fetchone()
+            if (
+                db.execute("SELECT 1 FROM mx_payments WHERE document_id=?", (document_id,)).fetchone()
+                is not None
+            ):
+                self.mx.ensure_draft(
+                    db,
+                    updated,
+                    self.clients[client_id],
+                    self._counterparty_meta(client_id, attrs),
+                    self.today(),
+                )
             return self._document_dict(updated)
 
     def issue_otp(
@@ -977,6 +992,24 @@ class BankStore:
                 },
             )
             updated = db.execute("SELECT * FROM documents WHERE id=?", (document_id,)).fetchone()
+            awaiting_second = new_status["id"] == STATUS_SECOND_SIGNATURE["id"]
+            available_after = format_money(
+                max(
+                    Decimal("0.00"),
+                    balance - reserved - (Decimal("0.00") if awaiting_second else amount),
+                )
+            )
+            self.mx.on_document_signed(
+                db,
+                updated,
+                self.clients[client_id],
+                self._counterparty_meta(client_id, attrs),
+                self.today(),
+                signer,
+                signed_at,
+                available_after,
+                awaiting_second_signature=awaiting_second,
+            )
             response = self._document_dict(updated)
             self._save_idempotency(
                 db, idempotency_key, "documents.sign", request_hash, 200, response
@@ -1079,6 +1112,30 @@ class BankStore:
                 },
             )
             updated = db.execute("SELECT * FROM documents WHERE id=?", (document_id,)).fetchone()
+            doc_client_id = int(row["client_id"])
+            cp_meta = self._counterparty_meta(doc_client_id, attrs)
+            if status_id == STATUS_EXECUTED["id"]:
+                balance_after = self._account_available(db, attrs["COMMON_COLUMNS_CUSTOMER_ACCOUNT"])
+                self.mx.on_document_executed(
+                    db,
+                    updated,
+                    self.clients[doc_client_id],
+                    cp_meta,
+                    self.today(),
+                    balance_after,
+                )
+            elif status_id == STATUS_REJECTED["id"]:
+                balance_after = self._account_available(
+                    db, attrs.get("COMMON_COLUMNS_CUSTOMER_ACCOUNT")
+                )
+                self.mx.on_document_rejected(
+                    db,
+                    updated,
+                    self.clients[doc_client_id],
+                    cp_meta,
+                    self.today(),
+                    balance_after,
+                )
             return self._document_dict(updated)
 
     def set_signature_policy(
@@ -1375,3 +1432,307 @@ class BankStore:
                 _json(details),
             ),
         )
+
+    def _counterparty_meta(self, client_id: int, attrs: dict[str, Any]) -> dict[str, Any] | None:
+        account = attrs.get("COMMON_COLUMNS_CONTRAGENT_ACCOUNT")
+        name = attrs.get("COMMON_COLUMNS_CONTRAGENT")
+        for cp_id in self.client_counterparty_ids.get(client_id, []):
+            cp = self.counterparties.get(cp_id)
+            if cp is None:
+                continue
+            if account and cp.get("account") == account and (not name or cp.get("name") == name):
+                return cp
+        for cp_id in self.client_counterparty_ids.get(client_id, []):
+            cp = self.counterparties.get(cp_id)
+            if cp and name and cp.get("name") == name:
+                return cp
+        return None
+
+    def _account_available(self, db: sqlite3.Connection, account_number: str | None) -> str:
+        if not account_number:
+            return "0.00"
+        row = db.execute(
+            "SELECT balance FROM accounts WHERE account_number=?", (account_number,)
+        ).fetchone()
+        if row is None:
+            return "0.00"
+        balance = Decimal(row["balance"])
+        reserved = Decimal("0.00")
+        accepted_rows = db.execute(
+            "SELECT attributes FROM documents WHERE status IN (?,?)",
+            (_json(STATUS_ACCEPTED), _json(STATUS_SECOND_SIGNATURE)),
+        ).fetchall()
+        for document in accepted_rows:
+            doc_attrs = json.loads(document["attributes"])
+            if doc_attrs.get("COMMON_COLUMNS_CUSTOMER_ACCOUNT") == account_number:
+                reserved += Decimal(str(doc_attrs.get("COMMON_COLUMNS_AMOUNT") or "0"))
+        return format_money(max(Decimal("0.00"), balance - reserved))
+
+    def get_mx_payment(self, client_id: int, document_id: int) -> dict[str, Any]:
+        self.client(client_id)
+        with self._lock:
+            return self.mx.get_summary(self.connection, client_id, document_id)
+
+    def get_mx_xml(self, client_id: int, document_id: int, version: str) -> bytes:
+        self.client(client_id)
+        with self._lock:
+            return self.mx.get_xml(self.connection, client_id, document_id, version)
+
+    def get_mx_events(
+        self, client_id: int, document_id: int, after: int = 0
+    ) -> list[dict[str, Any]]:
+        self.client(client_id)
+        with self._lock:
+            return self.mx.get_events(self.connection, client_id, document_id, after)
+
+    def advance_mx_payment(
+        self,
+        document_id: int,
+        request_id: str,
+        actor_user_id: str | None = None,
+    ) -> dict[str, Any]:
+        with self._transaction() as db:
+            row = db.execute("SELECT * FROM documents WHERE id=?", (document_id,)).fetchone()
+            if row is None:
+                raise BankError(404, "DOCUMENT_NOT_FOUND", f"Документ id={document_id} не найден")
+            client_id = int(row["client_id"])
+            attrs = json.loads(row["attributes"])
+            account_number = attrs.get("COMMON_COLUMNS_CUSTOMER_ACCOUNT")
+            current_avail = self._account_available(db, account_number)
+
+            def on_credit(conn: sqlite3.Connection, doc_id: int) -> str:
+                doc = conn.execute("SELECT * FROM documents WHERE id=?", (doc_id,)).fetchone()
+                doc_attrs = json.loads(doc["attributes"])
+                acct_num = doc_attrs["COMMON_COLUMNS_CUSTOMER_ACCOUNT"]
+                amount = _money(doc_attrs["COMMON_COLUMNS_AMOUNT"])
+                acct = conn.execute(
+                    "SELECT balance FROM accounts WHERE account_number=?", (acct_num,)
+                ).fetchone()
+                if acct is None or Decimal(acct["balance"]) < amount:
+                    raise BankError(
+                        409,
+                        "INSUFFICIENT_FUNDS_AT_EXECUTION",
+                        "На момент исполнения недостаточно средств",
+                    )
+                new_bal = format_money(Decimal(acct["balance"]) - amount)
+                conn.execute(
+                    "UPDATE accounts SET balance=? WHERE account_number=?",
+                    (new_bal, acct_num),
+                )
+                doc_attrs["COMMON_COLUMNS_DATE_EXECUTION"] = self._bank_datetime()
+                doc_attrs["COMMON_COLUMNS_DOC_REFERENCE"] = f"MX{doc_id:012d}"
+                conn.execute(
+                    """INSERT OR IGNORE INTO transactions
+                    (id,document_id,client_id,account_number,direction,amount,currency_code,counterparty,purpose,transaction_date)
+                    VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        str(uuid4()),
+                        doc_id,
+                        int(doc["client_id"]),
+                        acct_num,
+                        str(doc_attrs.get("COMMON_COLUMNS_DIRECTION", "OUT")),
+                        format_money(amount),
+                        str(doc_attrs["COMMON_COLUMNS_CUSTOMER_CURRENCY_CODE"]),
+                        doc_attrs.get("COMMON_COLUMNS_CONTRAGENT"),
+                        doc_attrs.get("PAYMENT_PURPOSE"),
+                        self.today(),
+                    ),
+                )
+                conn.execute(
+                    "UPDATE documents SET attributes=?,status=? WHERE id=?",
+                    (_json(doc_attrs), _json(STATUS_EXECUTED), doc_id),
+                )
+                return self._account_available(conn, acct_num)
+
+            def on_reject_or_return(conn: sqlite3.Connection, doc_id: int, reason_code: str) -> str:
+                doc = conn.execute("SELECT * FROM documents WHERE id=?", (doc_id,)).fetchone()
+                doc_attrs = json.loads(doc["attributes"])
+                acct_num = doc_attrs.get("COMMON_COLUMNS_CUSTOMER_ACCOUNT")
+                rejected = {
+                    **STATUS_REJECTED,
+                    "businessDescription": reason_code,
+                }
+                conn.execute(
+                    "UPDATE documents SET status=? WHERE id=?",
+                    (_json(rejected), doc_id),
+                )
+                return self._account_available(conn, acct_num)
+
+            summary = self.mx.advance_one_stage(
+                db,
+                row,
+                self.clients[client_id],
+                self._counterparty_meta(client_id, attrs),
+                self.today(),
+                current_avail,
+                on_credit,
+                on_reject_or_return,
+            )
+            self._audit(
+                db,
+                request_id,
+                "system",
+                "document.mx.advanced",
+                client_id,
+                document_id,
+                {"mxStatus": summary["status"], "profileUserId": actor_user_id},
+            )
+            return summary
+
+    def review_mx_payment(
+        self,
+        document_id: int,
+        actor_id: int,
+        approved: bool,
+        evidence_type: str,
+        reference: str,
+        request_id: str,
+        actor_user_id: str | None = None,
+    ) -> dict[str, Any]:
+        with self._transaction() as db:
+            row = db.execute("SELECT * FROM documents WHERE id=?", (document_id,)).fetchone()
+            if row is None:
+                raise BankError(404, "DOCUMENT_NOT_FOUND", f"Документ id={document_id} не найден")
+            client_id = int(row["client_id"])
+            attrs = json.loads(row["attributes"])
+            account_number = attrs.get("COMMON_COLUMNS_CUSTOMER_ACCOUNT")
+            avail = self._account_available(db, account_number)
+
+            def on_approved(conn: sqlite3.Connection, doc_id: int) -> None:
+                conn.execute(
+                    "UPDATE documents SET status=? WHERE id=?",
+                    (_json(STATUS_ACCEPTED), doc_id),
+                )
+
+            def on_rejected(conn: sqlite3.Connection, doc_id: int, message: str) -> None:
+                conn.execute(
+                    "UPDATE documents SET status=? WHERE id=?",
+                    (_json({**STATUS_REJECTED, "businessDescription": message}), doc_id),
+                )
+
+            summary = self.mx.review_held(
+                db,
+                row,
+                self.clients[client_id],
+                self._counterparty_meta(client_id, attrs),
+                self.today(),
+                actor_id,
+                approved,
+                evidence_type,
+                reference,
+                avail,
+                on_approved,
+                on_rejected,
+            )
+            self._audit(
+                db,
+                request_id,
+                "human",
+                "document.mx.reviewed",
+                client_id,
+                document_id,
+                {
+                    "approved": approved,
+                    "evidenceType": evidence_type,
+                    "reference": reference,
+                    "profileUserId": actor_user_id,
+                },
+            )
+            return summary
+
+    def cancel_draft(
+        self,
+        client_id: int,
+        document_id: int,
+        expected_version: int,
+        request_id: str,
+        actor_user_id: str | None = None,
+    ) -> dict[str, Any]:
+        self.client(client_id)
+        with self._transaction() as db:
+            row = db.execute(
+                "SELECT * FROM documents WHERE id=? AND client_id=?",
+                (document_id, client_id),
+            ).fetchone()
+            if row is None:
+                raise BankError(404, "DOCUMENT_NOT_FOUND", f"Документ id={document_id} не найден")
+            if int(row["version"]) != expected_version:
+                raise BankError(
+                    409, "DOCUMENT_VERSION_CONFLICT", "Версия документа устарела"
+                )
+            current = json.loads(row["status"])
+            if current["id"] not in (STATUS_DRAFT["id"], STATUS_READY["id"]):
+                raise BankError(
+                    409,
+                    "DOCUMENT_LOCKED",
+                    f"Документ id={document_id} нельзя отменить в статусе «{current['name']}»",
+                )
+            cancelled_status = {
+                **STATUS_REJECTED,
+                "businessDescription": "Черновик отменен пользователем",
+            }
+            db.execute(
+                "UPDATE documents SET status=?, version=version+1 WHERE id=?",
+                (_json(cancelled_status), document_id),
+            )
+            db.execute(
+                "UPDATE otp_challenges SET consumed_at=? WHERE client_id=? AND document_id=? AND consumed_at IS NULL",
+                (datetime.now(UTC).isoformat(), client_id, document_id),
+            )
+            updated = db.execute("SELECT * FROM documents WHERE id=?", (document_id,)).fetchone()
+            attrs = json.loads(updated["attributes"])
+            avail = self._account_available(db, attrs.get("COMMON_COLUMNS_CUSTOMER_ACCOUNT"))
+            self.mx.on_document_cancelled(
+                db,
+                updated,
+                self.clients[client_id],
+                self._counterparty_meta(client_id, attrs),
+                self.today(),
+                avail,
+            )
+            self._audit(
+                db,
+                request_id,
+                "human",
+                "document.draft.cancelled",
+                client_id,
+                document_id,
+                {"profileUserId": actor_user_id, "draftVersion": expected_version},
+            )
+            return self._document_dict(updated)
+
+    def next_outbox_events(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self.connection.execute(
+                """SELECT id, event_id, run_id, topic, envelope
+                   FROM bank_outbox WHERE published_at IS NULL ORDER BY id LIMIT ?""",
+                (limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def acknowledge_outbox_event(self, event_id: str) -> None:
+        with self._transaction() as db:
+            db.execute(
+                "UPDATE bank_outbox SET published_at=? WHERE event_id=? AND published_at IS NULL",
+                (datetime.now(UTC).isoformat(), event_id),
+            )
+
+    def list_outbox(self, *, limit: int = 100) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self.connection.execute(
+                """SELECT id, event_id, run_id, topic, envelope, created_at, published_at
+                   FROM bank_outbox ORDER BY id DESC LIMIT ?""",
+                (limit,),
+            ).fetchall()
+        return [
+            {
+                "id": row["id"],
+                "eventId": row["event_id"],
+                "runId": row["run_id"],
+                "topic": row["topic"],
+                "createdAt": row["created_at"],
+                "publishedAt": row["published_at"],
+                "envelope": json.loads(row["envelope"]),
+            }
+            for row in rows
+        ]

@@ -1,27 +1,34 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import os
 import re
+import sqlite3
 import threading
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from time import perf_counter
 from typing import Annotated
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, FastAPI, Header, Query, Request
+import grpc
+from fastapi import APIRouter, Depends, FastAPI, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
-from slowapi.middleware import SlowAPIMiddleware
+from slowapi.middleware import _should_exempt
 from slowapi.util import get_remote_address
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.routing import BaseRoute, Match
 
 from app.errors import BankError, error_response
-from app.profile_grpc.client import ProfileGrpcClient, ProfileIdentityClient
+from app.kafka_worker import run_kafka_worker
+from app.profile_grpc.client import ProfileGrpcClient, ProfileIdentityClient, map_grpc_error
 from app.schemas import (
     ClockInput,
     CreateDocumentInput,
@@ -29,11 +36,18 @@ from app.schemas import (
     OtpIssueInput,
     PatchDocumentInput,
     ResetInput,
+    ReviewInput,
     SignaturePolicyInput,
     SignDocumentInput,
     StatusInput,
 )
-from app.security import BankUser, current_bank_user, require_bank_admin, require_bank_user
+from app.security import (
+    BankUser,
+    current_bank_user,
+    require_bank_admin,
+    require_bank_user,
+    resolve_bank_user,
+)
 from app.store import BankStore
 
 api = APIRouter(
@@ -50,16 +64,23 @@ access_logger = logging.getLogger("mock_bank.access")
 error_logger = logging.getLogger("mock_bank.error")
 IBAN_IN_PATH = re.compile(r"BY[A-Z0-9]{26}")
 logging.basicConfig(level=logging.INFO, format="%(message)s")
-limiter = Limiter(
-    key_func=get_remote_address,
-    default_limits=["100/minute"],
-    headers_enabled=True,
-    storage_uri="memory://",
-)
+
+
+def _build_limiter(rate_limit: str | None = None) -> Limiter:
+    limit_value = rate_limit or os.getenv("BANK_RATE_LIMIT", "100/minute")
+    return Limiter(
+        key_func=get_remote_address,
+        default_limits=[limit_value],
+        headers_enabled=True,
+        storage_uri="memory://",
+    )
+
+
+limiter = _build_limiter()
 
 
 def _request_id(request: Request) -> str:
-    return str(request.state.request_id)
+    return str(getattr(request.state, "request_id", "unknown"))
 
 
 def _store(request: Request) -> BankStore:
@@ -231,6 +252,27 @@ def patch_document(
 
 
 @api.post(
+    "/clients/{client_id}/documents/{document_id}/cancel",
+    summary="Cancel an unsigned payment draft",
+)
+def cancel_document(
+    client_id: int,
+    document_id: int,
+    request: Request,
+    version: Annotated[int, Query(ge=1)] = 1,
+) -> dict:
+    _store(request).consume_fault("documents.cancel")
+    user = _authorize_client(request, client_id)
+    return _store(request).cancel_draft(
+        client_id,
+        document_id,
+        version,
+        _request_id(request),
+        user.user_id,
+    )
+
+
+@api.post(
     "/clients/{client_id}/documents/{document_id}/otp",
     status_code=201,
     summary="Issue a synthetic one-time SMS code for a signer",
@@ -296,6 +338,46 @@ def sign_document(
     )
     headers = {"Idempotent-Replay": "true"} if replayed else None
     return JSONResponse(status_code=status_code, content=result, headers=headers)
+
+
+@api.get(
+    "/clients/{client_id}/documents/{document_id}/mx",
+    summary="Get ISO 20022 MX lifecycle summary, ledger bookings, and reconciliation",
+)
+def get_document_mx(client_id: int, document_id: int, request: Request) -> dict:
+    _authorize_client(request, client_id)
+    return _store(request).get_mx_payment(client_id, document_id)
+
+
+@api.get(
+    "/clients/{client_id}/documents/{document_id}/mx/{version}",
+    summary="Download XSD-validated ISO 20022 MX XML message",
+)
+def get_document_mx_xml(
+    client_id: int, document_id: int, version: str, request: Request
+) -> Response:
+    _authorize_client(request, client_id)
+    xml_bytes = _store(request).get_mx_xml(client_id, document_id, version)
+    filename = f"{version}-{document_id}.xml"
+    return Response(
+        content=xml_bytes,
+        media_type="application/xml",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@api.get(
+    "/clients/{client_id}/documents/{document_id}/events",
+    summary="List MX BankResult state transition events for a document",
+)
+def get_document_mx_events(
+    client_id: int,
+    document_id: int,
+    request: Request,
+    after: Annotated[int, Query(ge=0)] = 0,
+) -> list[dict]:
+    _authorize_client(request, client_id)
+    return _store(request).get_mx_events(client_id, document_id, after=after)
 
 
 @api.get("/clients/{client_id}/obligations", summary="Get synthetic upcoming tax obligations")
@@ -387,6 +469,33 @@ def update_actual_status(
 
 
 @admin.post(
+    "/documents/{document_id}/mx/advance",
+    summary="Advance ISO 20022 MX lifecycle by one stage",
+)
+def advance_document_mx(document_id: int, request: Request) -> dict:
+    user = current_bank_user(request)
+    return _store(request).advance_mx_payment(document_id, _request_id(request), user.user_id)
+
+
+@admin.post(
+    "/documents/{document_id}/mx/review",
+    summary="Approve or reject an ON_HOLD MX payment with evidence",
+)
+def review_document_mx(document_id: int, body: ReviewInput, request: Request) -> dict:
+    user = current_bank_user(request)
+    actor_id = user.bank_user_id if user.bank_user_id > 0 else 1
+    return _store(request).review_mx_payment(
+        document_id,
+        actor_id,
+        body.approved,
+        body.evidence_type,
+        body.reference,
+        _request_id(request),
+        user.user_id,
+    )
+
+
+@admin.post(
     "/documents/{document_id}/signature-policy",
     summary="Configure demo one/two-person signature policy",
 )
@@ -406,12 +515,41 @@ def get_audit(request: Request, limit: int = Query(default=100, ge=1, le=500)) -
     return _store(request).audit_events(limit=limit)
 
 
+@admin.get("/outbox", summary="Inspect transactional Kafka outbox events")
+def get_outbox(request: Request, limit: int = Query(default=100, ge=1, le=500)) -> list[dict]:
+    return _store(request).list_outbox(limit=limit)
+
+
+def _log_safe_error(request: Request, exc: Exception) -> None:
+    error_logger.error(
+        json.dumps(
+            {
+                "event": "handled_error",
+                "request_id": _request_id(request),
+                "path": IBAN_IN_PATH.sub("BY…", request.url.path),
+                "error_type": type(exc).__name__,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+    )
+
+
 def create_app(
     store: BankStore | None = None,
     profile_identity_client: ProfileIdentityClient | None = None,
+    *,
+    rate_limit: str | None = None,
+    kafka_bootstrap: str | None = None,
 ) -> FastAPI:
     owns_store = store is None
     owns_profile_client = profile_identity_client is None
+    resolved_kafka = (
+        kafka_bootstrap
+        if kafka_bootstrap is not None
+        else (os.getenv("BANK_KAFKA_BOOTSTRAP", "").strip() or None)
+    )
+    app_limiter = _build_limiter(rate_limit)
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
@@ -419,9 +557,19 @@ def create_app(
             application.state.bank_store = BankStore()
         if application.state.profile_identity_client is None:
             application.state.profile_identity_client = ProfileGrpcClient()
+        tasks: list[asyncio.Task[None]] = []
+        if resolved_kafka:
+            tasks.append(
+                asyncio.create_task(run_kafka_worker(application.state.bank_store, resolved_kafka))
+            )
         try:
             yield
         finally:
+            for task in tasks:
+                task.cancel()
+            if tasks:
+                with suppress(asyncio.CancelledError):
+                    await asyncio.gather(*tasks, return_exceptions=True)
             if owns_store and application.state.bank_store is not None:
                 application.state.bank_store.close()
                 application.state.bank_store = None
@@ -433,6 +581,9 @@ def create_app(
         title="BBAgent Mock Bank API",
         version="1.0.0",
         lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
         description=(
             "Синтетический банковский API. Пользователь и банковский клиент проверяются "
             "через profile-service по gRPC. Реальные переводы не выполняются."
@@ -441,16 +592,35 @@ def create_app(
     app.state.bank_store = store
     app.state.profile_identity_client = profile_identity_client
     app.state.store_lock = threading.Lock()
-    app.state.limiter = limiter
-    app.add_middleware(SlowAPIMiddleware)
+    app.state.limiter = app_limiter
     app.include_router(api)
     app.include_router(admin)
 
+    def _find_endpoint(routes: list[BaseRoute], scope: dict) -> object | None:
+        for route in routes:
+            if hasattr(route, "original_router") and hasattr(route.original_router, "routes"):
+                found = _find_endpoint(list(route.original_router.routes), scope)
+                if found is not None:
+                    return found
+            elif hasattr(route, "routes"):
+                found = _find_endpoint(list(route.routes), scope)
+                if found is not None:
+                    return found
+            else:
+                match, _ = route.matches(scope)
+                if match == Match.FULL and hasattr(route, "endpoint"):
+                    return route.endpoint
+        return None
+
     @app.get("/health", tags=["Health"])
     def health() -> dict[str, str]:
-        return {"service": "mock-bank", "status": "ok"}
+        return {"status": "ok"}
 
-    @app.get("/health/ready", tags=["Health"])
+    @app.get(
+        "/health/ready",
+        tags=["Health"],
+        dependencies=[Depends(resolve_bank_user)],
+    )
     async def readiness(request: Request) -> dict[str, str]:
         profile_client: ProfileIdentityClient = request.app.state.profile_identity_client
         if not await profile_client.ready():
@@ -459,7 +629,7 @@ def create_app(
                 "PROFILE_SERVICE_UNAVAILABLE",
                 "Profile-service gRPC не отвечает",
             )
-        return {"service": "mock-bank", "status": "ready", "profileService": "ready"}
+        return {"status": "ready"}
 
     @app.middleware("http")
     async def request_context(request: Request, call_next):
@@ -483,8 +653,31 @@ def create_app(
             request_id = str(uuid4())
         request.state.request_id = request_id
         started = perf_counter()
-        response = await call_next(request)
+        inject_rate_headers = False
+        try:
+            if app_limiter.enabled and not getattr(
+                request.state, "_rate_limiting_complete", False
+            ):
+                handler = _find_endpoint(list(app.routes), dict(request.scope))
+                if not _should_exempt(app_limiter, handler):  # type: ignore[arg-type]
+                    app_limiter._check_request_limit(request, handler, True)
+                    inject_rate_headers = True
+            response = await call_next(request)
+            if inject_rate_headers and hasattr(request.state, "view_rate_limit"):
+                response = app_limiter._inject_headers(
+                    response, request.state.view_rate_limit
+                )
+        except RateLimitExceeded as exc:
+            response = handle_rate_limit(request, exc)
+        except Exception as exc:
+            _log_safe_error(request, exc)
+            response = error_response(
+                request,
+                BankError(500, "INTERNAL_ERROR", "Внутренняя ошибка mock-bank"),
+            )
         response.headers["X-Request-ID"] = request_id
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
         bank_user = getattr(request.state, "bank_user", None)
         access_logger.info(
             json.dumps(
@@ -505,19 +698,23 @@ def create_app(
         return response
 
     @app.exception_handler(BankError)
-    async def handle_bank_error(request: Request, exc: BankError) -> JSONResponse:
+    def handle_bank_error(request: Request, exc: BankError) -> JSONResponse:
         return error_response(request, exc)
 
     @app.exception_handler(StarletteHTTPException)
-    async def handle_http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
-        message = exc.detail if isinstance(exc.detail, str) else "HTTP request failed"
+    def handle_http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+        if exc.status_code >= 500:
+            _log_safe_error(request, exc)
+            message = "Внутренняя ошибка mock-bank"
+        else:
+            message = exc.detail if isinstance(exc.detail, str) else "HTTP request failed"
         return error_response(
             request,
             BankError(exc.status_code, f"HTTP_{exc.status_code}", message),
         )
 
     @app.exception_handler(RequestValidationError)
-    async def handle_validation_error(
+    def handle_validation_error(
         request: Request, exc: RequestValidationError
     ) -> JSONResponse:
         details = "; ".join(
@@ -528,27 +725,53 @@ def create_app(
             request, BankError(400, "INVALID_REQUEST", details or "Некорректный запрос")
         )
 
+    @app.exception_handler(ValidationError)
+    def handle_pydantic_validation_error(
+        request: Request, exc: ValidationError
+    ) -> JSONResponse:
+        _log_safe_error(request, exc)
+        return error_response(
+            request, BankError(422, "INVALID_REQUEST", "Ошибка валидации параметров запроса")
+        )
+
     @app.exception_handler(RateLimitExceeded)
-    async def handle_rate_limit(request: Request, exc: RateLimitExceeded) -> JSONResponse:
+    def handle_rate_limit(request: Request, exc: RateLimitExceeded) -> JSONResponse:
+        del exc
         return error_response(
             request,
             BankError(429, "RATE_LIMIT_EXCEEDED", "Слишком много запросов; повторите позже"),
         )
 
-    @app.exception_handler(Exception)
-    async def handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
-        error_logger.exception(
-            json.dumps(
-                {
-                    "event": "unhandled_error",
-                    "request_id": getattr(request.state, "request_id", "unknown"),
-                    "path": IBAN_IN_PATH.sub("BY…", request.url.path),
-                    "error_type": type(exc).__name__,
-                },
-                ensure_ascii=False,
-                separators=(",", ":"),
-            )
+    @app.exception_handler(json.JSONDecodeError)
+    def handle_json_error(request: Request, exc: json.JSONDecodeError) -> JSONResponse:
+        _log_safe_error(request, exc)
+        return error_response(
+            request, BankError(400, "INVALID_JSON", "Некорректный формат JSON")
         )
+
+    @app.exception_handler(sqlite3.Error)
+    def handle_sqlite_error(request: Request, exc: sqlite3.Error) -> JSONResponse:
+        _log_safe_error(request, exc)
+        return error_response(
+            request, BankError(503, "DATABASE_ERROR", "Временная ошибка хранилища банка")
+        )
+
+    @app.exception_handler(grpc.aio.AioRpcError)
+    @app.exception_handler(grpc.RpcError)
+    def handle_grpc_error(request: Request, exc: grpc.RpcError) -> JSONResponse:
+        _log_safe_error(request, exc)
+        return error_response(request, map_grpc_error(exc))
+
+    @app.exception_handler(ValueError)
+    def handle_value_error(request: Request, exc: ValueError) -> JSONResponse:
+        _log_safe_error(request, exc)
+        return error_response(
+            request, BankError(400, "INVALID_VALUE", "Некорректное значение параметра")
+        )
+
+    @app.exception_handler(Exception)
+    def handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
+        _log_safe_error(request, exc)
         return error_response(
             request,
             BankError(500, "INTERNAL_ERROR", "Внутренняя ошибка mock-bank"),

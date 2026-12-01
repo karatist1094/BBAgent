@@ -6,7 +6,9 @@
 
 - Все `/api/v1` и `/admin` бизнес-ручки требуют `Authorization: Bearer <Keycloak access token>`. Mock-bank передаёт токен в gRPC `ResolveBankUser`; подпись, пользователя и роли проверяет только profile-service/Keycloak.
 - `bank_client_id` из профиля ограничивает доступ к клиенту в URL. `customerCreatorId`, `signerId` и `postClientSignerId` должны совпадать с проверенным профилем.
-- Административные control-ручки требуют роль `BANK_ADMIN` или `admin`. `/health` открыт для liveness, `/health/ready` дополнительно проверяет доступность gRPC profile-service; Swagger/OpenAPI показывают Bearer security.
+- Административные control-ручки требуют роль `BANK_ADMIN` или `admin`. `/docs`, `/redoc` и `/openapi.json` отключены; `/health` возвращает минимальный liveness `{"status":"ok"}` для Docker, а `/health/ready` защищён Bearer-аутентификацией и проверяет готовность gRPC profile-service.
+- Rate limiting (`slowapi`, по умолчанию `100/minute`, настраивается через `BANK_RATE_LIMIT`) и кастомные обработчики исключений возвращают единый JSON без утечки стектрейсов и секретов.
+- Сервис объединяет mock HTTP API и движок ISO 20022 MX (`pain.001.001.09`, `pacs.008.001.08`, `pacs.002.001.10`, `pacs.004.001.09` с XSD-валидацией, проводками и сверкой) + транзакционный outbox (`bank_outbox`) и опциональный Kafka worker (`BANK_KAFKA_BOOTSTRAP`) для `bank.commands` -> `bank.events`.
 - `CLIENT_USER` читает данные и готовит черновики; `CLIENT_ACCOUNTANT`/`CLIENT_ADMIN` могут подписывать в пределах `sign_limit`.
 - Данные синтетические; реальных переводов и связи с банковскими системами нет.
 - `POST .../sign` моделирует подтверждение человеком и перевод документа в **«Принят банком»** (`17020`). Как объяснено в материалах Юстины Лашутко, **приём не равен исполнению**. Остаток не меняется при создании, редактировании или подписании черновика.
@@ -31,7 +33,7 @@ Copy-Item .env.example .env
 docker compose up --build
 ```
 
-Mock-bank: `http://localhost:8002`; Swagger: `/docs`; OpenAPI: `/openapi.json`; liveness: `/health`; readiness: `/health/ready`. В Compose он вызывает profile-service по `backend:50051`; gRPC profile identity доступен на loopback хоста (`localhost:50051`) для локальной разработки.
+Mock-bank: `http://localhost:8002`; liveness: `/health`; protected readiness: `/health/ready` (Swagger/OpenAPI `/docs`, `/redoc`, `/openapi.json` отключены). В Compose он вызывает profile-service по `backend:50051`; gRPC profile identity доступен на loopback хоста (`localhost:50051`) для локальной разработки. При задании `BANK_KAFKA_BOOTSTRAP` сервис запускает consumer `bank.commands` и outbox-издатель `bank.events`.
 
 SQLite хранится в `data/mock_bank.sqlite3`, исходные фикстуры — `app/data/seed.json`. Для чистого прогона используйте `POST /admin/reset`.
 

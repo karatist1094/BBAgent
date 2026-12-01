@@ -9,6 +9,8 @@ services:
       BANK_OTP_TTL_SECONDS: ${BANK_OTP_TTL_SECONDS:-300}
       BANK_SEED_PATH: /app/app/data/seed.json
       PROFILE_GRPC_TARGET: ${PROFILE_GRPC_TARGET:-backend:50051}
+      BANK_KAFKA_BOOTSTRAP: ${BANK_KAFKA_BOOTSTRAP:-}
+      BANK_RATE_LIMIT: ${BANK_RATE_LIMIT:-100/minute}
     ports:
       - "${MOCK_BANK_PORT:-8002}:8000"
     volumes:
@@ -21,7 +23,7 @@ services:
         - CMD
         - python
         - -c
-        - "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health/ready')"
+        - "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health')"
       interval: 10s
       timeout: 3s
       retries: 5
