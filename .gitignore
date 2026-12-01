@@ -50,6 +50,7 @@ logs/
 
 dist/
 build/
+/services/agent/target/
 *.egg-info/
 .eggs/
 

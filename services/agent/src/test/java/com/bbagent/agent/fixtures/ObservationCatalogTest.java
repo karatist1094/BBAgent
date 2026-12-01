@@ -1,8 +1,8 @@
 package com.bbagent.agent.fixtures;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -332,8 +332,7 @@ class ObservationCatalogTest {
     }
 
     private void assertStepRequestContract(JsonNode stepRequest, String filename) {
-        Set<String> actualKeys = new HashSet<>();
-        stepRequest.fieldNames().forEachRemaining(actualKeys::add);
+        Set<String> actualKeys = Set.copyOf(stepRequest.propertyNames());
         assertThat(actualKeys).as("step_request keys in %s", filename).isEqualTo(STEP_REQUEST_KEYS);
 
         JsonNode schemaVersion = stepRequest.get("schema_version");
@@ -371,8 +370,7 @@ class ObservationCatalogTest {
 
     private void assertHistoryItemContract(JsonNode item, String filename) {
         assertThat(item.isObject()).isTrue();
-        Set<String> keys = new HashSet<>();
-        item.fieldNames().forEachRemaining(keys::add);
+        Set<String> keys = Set.copyOf(item.propertyNames());
         assertThat(HISTORY_ITEM_KEYS).containsAll(keys);
         assertThat(ALLOWED_ROLES).contains(item.path("role").asText());
         assertNonBlankBoundedText(item.get("content"), 4000, "history.content in " + filename);

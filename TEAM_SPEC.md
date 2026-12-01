@@ -67,7 +67,7 @@
 ## Стек и границы работ
 
 - **№1 · Координатор.** Python, Pydantic, aiokafka, Celery, RabbitMQ, SQLAlchemy, Docker Compose. Владеет состоянием запуска, повторами задач и маршрутизацией.
-- **№2 · LLM-чат.** Java 21, Spring Boot, Spring Web, Jackson, Jakarta Validation, Maven, JUnit. Владеет провайдером модели, промптами и качеством диалога. [Примеры запроса и ответа POST /steps](services/agent/README.md).
+- **№2 · LLM-чат.** Java 25, Spring Boot, Spring Web, Jackson, Jakarta Validation, Maven, JUnit. Владеет провайдером модели, промптами и качеством диалога. [Примеры запроса и ответа POST /steps](services/agent/README.md).
 - **№3 · Банк.** Python, SQLAlchemy, Alembic, Kafka. Владеет счетами, черновиками, проверками и списаниями.
 - **№4 · Знания и данные.** Python, SQLite, PostgreSQL, pgvector. Владеет справочником и поиском, организует сверку миграции вместе с владельцами схем.
 - **№5 · Web и демо.** React, TypeScript, Vite, тонкий FastAPI BFF, SSE, Playwright. Владеет интерфейсом, сессией пользователя, общей приёмкой и презентацией.

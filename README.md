@@ -24,8 +24,10 @@
 
 [Командное ТЗ и контракты Kafka](TEAM_SPEC.md)
 
+[Задачи команды и порядок интеграции](TEAM_HANDOFF.md)
+
 - [Координатор](services/coordinator/README.md) — участник 1
-- [LLM-чат на Spring Boot](services/agent/README.md) — участник 2
+- [LLM-чат на Spring Boot](services/agent/README.md) — участник 2 ([архитектура и папки](services/agent/docs/architecture.md), [верификация A01–A24](services/agent/docs/verification.md))
 - [Имитация банка](services/bank/README.md) — участник 3
 - [Поиск правил и pgvector](services/knowledge/README.md) — участник 4
 - [Веб-приложение и API для браузера](services/web/README.md) — участник 5
@@ -58,4 +60,4 @@
 
 ## Статус
 
-Стадия проектирования: согласованы архитектура, контракты и сценарии. Реализация — на хакатоне 1–3 декабря 2026.
+Java Agent собирается и проходит локальные проверки контракта. Для него настроена проверка контейнера в GitHub Actions и публикация проверенного образа из `main`. Рабочий прогон требует модели внутри контура и интеграции с координатором, банком, справочником и web. [Сборка и доставка агента](services/agent/docs/delivery.md)

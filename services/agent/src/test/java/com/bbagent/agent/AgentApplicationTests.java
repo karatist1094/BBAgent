@@ -1,6 +1,6 @@
 package com.bbagent.agent;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.Validator;
 import jakarta.validation.constraints.NotBlank;
@@ -13,7 +13,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.env.YamlPropertySourceLoader;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ApplicationContext;
 import org.springframework.core.env.Environment;
@@ -92,7 +92,7 @@ class AgentApplicationTests {
         assertThat(baseEnvironment.getProperty("agent.llm.model")).isEqualTo("local-model");
         assertThat(baseEnvironment.getProperty("agent.llm.api-key")).isEmpty();
         assertThat(baseEnvironment.getProperty("agent.llm.timeout-ms")).isEqualTo("30000");
-        assertThat(baseEnvironment.getProperty("agent.security.service-token")).isEqualTo("local-dev-token");
+        assertThat(baseEnvironment.getProperty("agent.security.service-token")).isEmpty();
 
         List<String> allowedHosts = Binder.get(baseEnvironment)
                 .bind("agent.llm.allowed-hosts", Bindable.listOf(String.class))
@@ -115,7 +115,7 @@ class AgentApplicationTests {
     }
 
     @Test
-    void jakartaValidationAndLombokWorkTogetherOnTargetJava21() {
+    void jakartaValidationAndLombokWorkTogetherOnTargetJava25() {
         SamplePayload invalidPayload = SamplePayload.builder().value("").build();
         Set<ConstraintViolation<SamplePayload>> violations = validator.validate(invalidPayload);
         assertThat(violations).hasSize(1);
