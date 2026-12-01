@@ -22,31 +22,15 @@
 
 ## Архитектура
 
-```mermaid
-flowchart LR
-  U["Пользователь (ИП)"] --> FE["Web UI: чат, трасса, подтверждение"]
-  FE -- "REST + SSE" --> API["Agent API (FastAPI)"]
-  API --> ORCH["Orchestrator<br/>plan → act → observe"]
-  ORCH --> LLM["LLM Gateway"]
-  ORCH --> TOOLS["Tool Registry"]
-  ORCH --> POLICY["Policy Engine"]
-  API --> PAY["Payment Service"]
-  TOOLS --> BANK["Mock Bank API"]
-  PAY --> BANK
-  FE -- "confirm" --> PAY
-```
+[Командное ТЗ и контракты Kafka](TEAM_SPEC.md)
 
-Три сервиса: **web** (React), **agent** (FastAPI), **bank-mock** (FastAPI с OpenAPI и управляемыми сбоями). Данные — SQLite, запуск — Docker Compose.
+- [Координатор](services/coordinator/README.md) — участник 1
+- [AI-агент](services/agent/README.md) — участник 2
+- [Имитация банка](services/bank/README.md) — участник 3
+- [Поиск правил и pgvector](services/knowledge/README.md) — участник 4
+- [Веб-приложение и API для браузера](services/web/README.md) — участник 5
 
-## Стек
-
-| Слой | Технологии |
-|---|---|
-| Backend | Python 3.12, FastAPI, Pydantic v2, httpx |
-| Агент | Собственный tool-calling цикл, LLM Gateway с fallback |
-| Данные | SQLite + SQLAlchemy 2 |
-| Frontend | React 18, TypeScript, Vite, Tailwind |
-| Запуск и качество | Docker Compose, pytest, ruff, mypy, FakeLLM, eval-сценарии |
+Координатор связывает сервисы через Apache Kafka. AI-агент передаёт задания в RabbitMQ, Celery выполняет шаги модели в фоне. Первый профиль использует SQLite, целевой — PostgreSQL с pgvector.
 
 ## Ключевые сценарии демо
 
@@ -69,7 +53,7 @@ flowchart LR
 
 ## Документы
 
-- [Архитектура и требования](architecture_and_requirements_v2.md) — полное ТЗ, сценарии, риски, план на 3 дня.
+- [Архитектура и требования](TEAM_SPEC.md) — полное ТЗ, сценарии, риски, план на 3 дня.
 - [Вопросы организаторам](questions_for_organizers.md) — открытые вопросы по заданию.
 
 ## Статус
