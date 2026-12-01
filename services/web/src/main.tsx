@@ -4,9 +4,11 @@ import './style.css';
 
 type Session = { csrf: string; demo: boolean; can_sign: boolean; balance: string | null };
 type Payment = { id: string; version: number; recipient: string; account: string; purpose: string; amount: string; fee: string; total: string; currency: string };
+type BankResult = { stage?: string; reason?: string; next_step?: string; reconciliation?: string };
 type Run = {
   run_id: string; version: number; trace_id: string; message?: string; status: string; answer: string;
   bank_status?: string; signed_at?: string; confirmed_at?: string; balance?: string; payment?: Payment;
+  bank_result?: BankResult;
   sources?: { id: string; recipient: string; date: string; amount: string; currency: string; purpose: string }[];
   choices?: { label: string; message: string }[];
   trace?: { operation: string; outcome: string; at?: string }[];
@@ -88,6 +90,8 @@ function PaymentCard({ run, payment, session, refresh }: { run: Run; payment: Pa
       <dt className="total">Итого</dt><dd className="total">{money(payment.total, payment.currency)}</dd></dl>
     {run.signed_at && <p className="hint">Подписан {new Date(run.signed_at).toLocaleString('ru-BY', { timeZone: 'Europe/Minsk' })} (Минск)</p>}
     {!run.signed_at && run.confirmed_at && <p className="hint">Ответ на подпись получен {new Date(run.confirmed_at).toLocaleString('ru-BY', { timeZone: 'Europe/Minsk' })} (Минск)</p>}
+    {run.bank_result?.reason && run.bank_result.reason !== run.answer && <p className="hint">{run.bank_result.reason}</p>}
+    {run.bank_result?.next_step && run.bank_result.next_step !== run.answer && <p className="hint">{run.bank_result.next_step}</p>}
     {active && <div>
       {purpose !== undefined ? <form onSubmit={event => {
         event.preventDefault(); void act(async () => {
@@ -170,7 +174,9 @@ function App() {
     for (const run of pending) {
       if (open.has(run.run_id)) continue;
       const stream = new EventSource('/runs/' + run.run_id + '/events?after=' + run.version);
-      stream.addEventListener('RunUpdated', event => merge(JSON.parse(event.data)));
+      stream.addEventListener('RunUpdated', event => {
+        try { merge(JSON.parse(event.data)); } catch { /* ignore malformed SSE payload */ }
+      });
       stream.onerror = () => setOffline(old => old.includes(run.run_id) ? old : [...old, run.run_id]);
       stream.onopen = () => {
         void refresh(run.run_id).then(() => setOffline(old => old.filter(id => id !== run.run_id))).catch(() => {});

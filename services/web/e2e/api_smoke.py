@@ -6,11 +6,14 @@ from fastapi.testclient import TestClient
 os.environ["BBAGENT_DB"] = ":memory:"
 os.environ.pop("BBAGENT_KAFKA", None)
 
-from backend.app import DB, app
+import backend.app as web_app
+from backend.app import DB, app, normalize_run_updated
 
 
 def main():
     client = TestClient(app)
+    assert client.get("/health").json() == {"service": "web", "status": "ok"}
+    assert client.get("/health/ready").json()["status"] == "ready"
     headers = {"X-CSRF-Token": client.get("/session").json()["csrf"]}
 
     def chat(message, key, continuation=None):
@@ -76,6 +79,59 @@ def main():
         DB.execute("UPDATE sessions SET can_sign=0 WHERE id=?", (client.cookies["bbagent"],))
     pending = chat("Повтори последний платёж ООО Ромашка", "test-role")
     payment("/payments/" + pending["payment"]["id"] + "/challenge", {"version": 1}, expected=403)
+    with DB:
+        DB.execute("UPDATE sessions SET can_sign=1 WHERE id=?", (client.cookies["bbagent"],))
+    payment("/payments/" + pending["payment"]["id"] + "/edit", {"version": 1, "purpose": "Повторная поставка"})
+    assert run(pending["run_id"])["payment"]["version"] == 2
+    bad = client.post("/chat", headers=headers, json={"message": "ok"})
+    assert bad.status_code == 422 and isinstance(bad.json().get("detail"), str)
+
+    # Verify RunUpdated normalization against kafka.schema.json and mx_projection payloads
+    current = {"message": "Заплати ООО Ромашка 1500", "status": "working", "answer": "Обрабатываем запрос…"}
+    draft_update = normalize_run_updated(current, {
+        "version": 2,
+        "state": "WAITING_CONFIRMATION",
+        "card": {
+            "payment_id": "1001", "draft_version": 1, "recipient": "ООО Ромашка",
+            "account_id": "BY00UNBS30120000000000000000", "purpose": "Оплата услуг",
+            "amount": "1500.00", "currency": "BYN", "fee": "0.00", "total": "1500.00",
+        },
+    })
+    assert draft_update["message"] == "Заплати ООО Ромашка 1500"
+    assert draft_update["status"] == "waiting_confirmation"
+    assert draft_update["payment"]["id"] == "1001"
+    assert draft_update["payment"]["account"] == "BY00UNBS30120000000000000000"
+
+    settled_update = normalize_run_updated(draft_update, {
+        "version": 5,
+        "state": "PROCESSING",
+        "bank_result": {
+            "payment_id": "1001", "status": "SETTLED",
+            "display_status": "Межбанковский расчёт завершён",
+            "next_step": "Банк получателя проверяет счёт.",
+            "signed_at": "2026-12-01T10:00:00Z",
+            "account_balance_after": "1500.00",
+        },
+    })
+    assert settled_update["status"] == "submitting"
+    assert settled_update["bank_status"] == "Межбанковский расчёт завершён"
+    assert settled_update["payment"]["id"] == "1001"
+    assert settled_update["balance"] == "1500.00"
+
+    # Verify OTP URL derivation from BBAGENT_BANK_URL and explicit BBAGENT_BANK_OTP_URL
+    orig_bank_url = web_app.BANK_URL
+    try:
+        web_app.BANK_URL = "http://mock-bank:8000"
+        os.environ.pop("BBAGENT_BANK_OTP_URL", None)
+        os.environ.pop("BBAGENT_OTP_URL", None)
+        url, is_bank = web_app._resolve_otp_target("2000000020", "1001")
+        assert url == "http://mock-bank:8000/api/v1/clients/2000000020/documents/1001/otp" and is_bank
+        os.environ["BBAGENT_BANK_OTP_URL"] = "http://mock-bank:8000/api/v1/clients/{client_id}/documents/{document_id}/otp"
+        url2, is_bank2 = web_app._resolve_otp_target("2000000020", "1001")
+        assert url2 == url and is_bank2
+    finally:
+        web_app.BANK_URL = orig_bank_url
+        os.environ.pop("BBAGENT_BANK_OTP_URL", None)
     print("BFF smoke passed")
 
 
