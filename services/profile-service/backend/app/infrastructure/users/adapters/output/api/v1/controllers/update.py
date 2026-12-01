@@ -1,5 +1,3 @@
-import copy
-
 from dishka.integrations.fastapi import FromDishka, inject
 from fastapi import APIRouter, Request, Response, status
 
@@ -87,14 +85,8 @@ async def update_me_endpoint(
     schema: UpdateMeSchema,
     current_user: CurrentUser,
 ) -> None:
-    copy_schema = copy.deepcopy(schema.model_dump(exclude_none=True))
 
     await case.execute(current_user.sub, schema.model_dump(exclude_none=True))
-
-    if copy_schema.get("email"):
-        celery_worker.send_task(
-            "celery-send-verify-email-task", args=(current_user.sub,)
-        )
 
 
 @update_users_router.patch(

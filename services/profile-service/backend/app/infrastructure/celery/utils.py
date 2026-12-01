@@ -25,10 +25,6 @@ def build_celery() -> Celery:
         enable_utc=True,
         task_track_started=True,
         beat_schedule={
-            "celery-delete-unverified-users-schedule": {
-                "task": "celery-delete-unverified-users-task",
-                "schedule": crontab(hour=1, minute=0),
-            },
             "celery-delete-disabled-users-schedule": {
                 "task": "celery-delete-disabled-users-task",
                 "schedule": crontab(hour=2, minute=0),
@@ -37,6 +33,5 @@ def build_celery() -> Celery:
     )
 
     return celery
-
 
 celery_worker = build_celery()

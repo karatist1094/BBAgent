@@ -109,7 +109,7 @@ class TestUpdateMeCase:
 
     @pytest.mark.unit
     @pytest.mark.asyncio
-    async def test_update_me_resets_email_verification(
+    async def test_update_me_changes_email_without_verification(
         self,
         mock_show_row_user_port,
         mock_update_current_port,
@@ -125,8 +125,8 @@ class TestUpdateMeCase:
 
         _, payload = mock_update_current_port.execute.await_args.args
         assert payload["email"] == "new@example.com"
-        assert payload["emailVerified"] is False
-        assert "email_set_at" in payload["attributes"]
+        assert "emailVerified" not in payload
+        assert "email_set_at" not in payload["attributes"]
 
 
 class TestSetPasswordCase:

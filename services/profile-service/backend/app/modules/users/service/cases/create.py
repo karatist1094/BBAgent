@@ -1,4 +1,3 @@
-import time
 from dataclasses import dataclass
 
 from app.common.decorators.logger import logfunc
@@ -28,12 +27,10 @@ class CreateUserCase:
             "firstName": first_name,
             "lastName": last_name,
             "enabled": True,
-            "emailVerified": False,
-            "requiredActions": ["VERIFY_EMAIL"],
+            "emailVerified": True,
             "credentials": [
                 {"type": "password", "value": password, "temporary": False}
             ],
-            "attributes": {"email_set_at": [str(int(time.time()))]},
         }
 
         return await self._crete_user_port.execute(payload)

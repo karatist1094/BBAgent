@@ -62,7 +62,7 @@ BBAgent — платформа для бизнес-банкинга, в кото
   аккаунта;
 - административное управление ролями и пользователями;
 - read-only GraphQL-запросы к пользователям для backoffice;
-- фоновые задачи: письма, верификация email и очистка неактивных аккаунтов.
+- фоновые задачи: письма и очистка неактивных аккаунтов.
 
 Сервис является общим identity-контуром: банковские сервисы BBAgent доверяют
 его токенам и используют realm-роли для разграничения возможностей. При этом
@@ -362,12 +362,11 @@ docker compose up -d --build --force-recreate celery_worker celery_beat backend
    - Client secret: `KC_ADMIN_SECRET`;
    - Service account roles из `realm-management`: `view-users`,
      `query-users`, `manage-users`, `view-realm`, `manage-realm`;
-   - Valid redirect URIs для action-писем (верификация email и смена пароля) —
-     адрес веб-кабинета BBAgent.
+   - Valid redirect URIs для action-писем смены пароля — адрес веб-кабинета
+     BBAgent.
 5. Создайте пользователя приложения и назначьте ему realm-роль `admin` — это
    нужно для административного REST, GraphQL и Celery API.
-6. Настройте email в realm Keycloak, если нужны письма верификации и смены
-   пароля.
+6. Настройте email в realm Keycloak, если нужны письма смены пароля.
 7. Убедитесь, что секреты клиентов в Keycloak и `backend/.env` совпадают.
 
 Для production рекомендуется отдельный public SPA-клиент с PKCE, а
@@ -619,10 +618,7 @@ Content-Type: application/json
 
 После создания:
 
-- пользователь создаётся с `enabled: true`, `emailVerified: false` и
-  `requiredActions: ["VERIFY_EMAIL"]`;
-- в атрибут `email_set_at` записывается текущий timestamp;
-- ставится задача `celery-send-verify-email-task`;
+- пользователь создаётся с `enabled: true` и `emailVerified: true`;
 - тарифная роль не назначается автоматически.
 
 ### Профиль
@@ -652,11 +648,8 @@ Content-Type: application/json
 }
 ```
 
-Любое из полей можно передать отдельно. Если в теле передан `email`:
-
-- `emailVerified` сбрасывается в `false`;
-- обновляется `email_set_at`;
-- повторно отправляется письмо верификации.
+Любое из полей можно передать отдельно. При изменении `email` поле
+`emailVerified` не сбрасывается.
 
 ### Закрытие и восстановление
 
@@ -815,23 +808,19 @@ query {
 | Задача | Назначение |
 |---|---|
 | `celery-send-email-task` | Произвольное HTML-письмо через SMTP |
-| `celery-send-verify-email-task` | Верификация email через Keycloak |
 | `celery-send-set-password-email-task` | Смена пароля через Keycloak action token |
-| `celery-delete-unverified-users-task` | Удаление неподтверждённых аккаунтов |
 | `celery-delete-disabled-users-task` | Удаление закрытых аккаунтов и уведомления |
 
 ### Расписание
 
 | UTC | Задача | Условие |
 |---|---|---|
-| `01:00` | `celery-delete-unverified-users-task` | email не подтверждён более 24 часов |
 | `02:00` | `celery-delete-disabled-users-task` | аккаунт закрыт более 15 дней |
 
 ### Письма
 
 Через Keycloak:
 
-- верификация email;
 - смена пароля (`UPDATE_PASSWORD`).
 
 Через SMTP:
@@ -864,11 +853,7 @@ admin-токен.
 
 ```text
 create
-  │  enabled=true, emailVerified=false, email_set_at=now
-  ▼
-VERIFY_EMAIL (Keycloak)
-  │
-  ├── не подтвердил 24 часа ──> удаление (01:00 UTC, без письма)
+  │  enabled=true, emailVerified=true
   ▼
 active
   │  admin назначает free/standard/ultima
@@ -883,7 +868,6 @@ active
 
 Особенности очистки:
 
-- неподтверждённые удаляются по `email_set_at`, если он старше 24 часов;
 - закрытые удаляются по `account_closed_at`, если он старше 15 дней;
 - если атрибута нет, пользователь не удаляется автоматической очисткой;
 - закрытые аккаунты без `account_closed_at` также не попадают под очистку.
@@ -1136,8 +1120,8 @@ KC_URL=http://localhost:8080
 - настройки email в realm Keycloak;
 - `SMTP_*` в `backend/.env`;
 - логи `celery_worker`;
-- нужную задачу: `celery-send-verify-email-task`,
-  `celery-send-set-password-email-task` или `celery-send-email-task`;
+- нужную задачу: `celery-send-set-password-email-task` или
+  `celery-send-email-task`;
 - что пользователь не был удалён до обработки задачи;
 - для action-писем Keycloak — valid redirect URI у клиента.
 
@@ -1206,8 +1190,8 @@ curl -v http://localhost:8001/health
   read-only GraphQL — административный просмотр пользователей.
 - **Dishka как composition root.** Зависимости собираются в одном контейнере
   и подменяются fake-реализациями в интеграционных тестах.
-- **Celery, RabbitMQ и Redis.** Письма, верификация и очистка аккаунтов
-  выполняются асинхронно; результаты хранятся в Redis.
+- **Celery, RabbitMQ и Redis.** Письма и очистка аккаунтов выполняются
+  асинхронно; результаты хранятся в Redis.
 - **Rate limiting через Redis.** Ограничения применяются на пользователя или
   IP и имеют in-memory fallback.
 - **Docker Compose topology.** Backend, Keycloak, PostgreSQL, Redis,

@@ -47,8 +47,6 @@ async def create_user_endpoint(
 
     request.state.user_context = UserContext(user_id=result.user_id)
 
-    celery_worker.send_task("celery-send-verify-email-task", args=(result.user_id,))
-
     return result
 
 

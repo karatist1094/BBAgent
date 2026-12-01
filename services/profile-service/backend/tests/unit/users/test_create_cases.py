@@ -34,12 +34,12 @@ class TestCreateUserCase:
         assert payload["firstName"] == "Ivan"
         assert payload["lastName"] == "Ivanov"
         assert payload["enabled"] is True
-        assert payload["emailVerified"] is False
-        assert payload["requiredActions"] == ["VERIFY_EMAIL"]
+        assert payload["emailVerified"] is True
+        assert "requiredActions" not in payload
+        assert "attributes" not in payload
         assert payload["credentials"] == [
             {"type": "password", "value": "secret", "temporary": False}
         ]
-        assert "email_set_at" in payload["attributes"]
 
 
 class TestAssignRealmRoleCase:

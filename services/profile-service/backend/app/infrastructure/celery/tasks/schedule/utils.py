@@ -13,9 +13,6 @@ def _kc_delete(
     keycloak_admin: KeycloakAdmin,
     query: dict,
     max_time: int,
-    *,
-    unverified: bool = False,
-    disabled: bool = False,
 ) -> list[str]:
     try:
         users = keycloak_admin.get_users(query)
@@ -37,11 +34,7 @@ def _kc_delete(
 
         diff = 0
 
-        if unverified and user.attributes.email_set_at:
-            email_set_at = int(user.attributes.email_set_at[0])
-            diff = now - email_set_at
-
-        elif disabled and user.attributes.account_closed_at:
+        if user.attributes.account_closed_at:
             account_closed_at = int(user.attributes.account_closed_at[0])
             diff = now - account_closed_at
 
@@ -61,19 +54,10 @@ def _kc_delete(
     return deleted_emails_list
 
 
-def kc_delete_unverified_accounts(keycloak_admin: KeycloakAdmin) -> None:
-    """Функция удаления неверифицированных в течение 24 часов пользователей"""
-
-    query = {"emailVerified": "false"}
-    max_time = 60 * 60 * 24
-
-    _kc_delete(keycloak_admin, query, max_time, unverified=True)
-
-
 def kc_delete_disabled_accounts(keycloak_admin: KeycloakAdmin) -> list[str]:
     """Функция удаления закрытых в течение 15 дней аккаунтов"""
 
     query = {"enabled": "false"}
     max_time = 60 * 60 * 24 * 15
 
-    return _kc_delete(keycloak_admin, query, max_time, disabled=True)
+    return _kc_delete(keycloak_admin, query, max_time)

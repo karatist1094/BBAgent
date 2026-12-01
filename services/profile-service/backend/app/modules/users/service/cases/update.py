@@ -101,14 +101,6 @@ class UpdateMeCase:
     async def execute(self, user_id: str, new_payload: dict) -> None:
         user = await self._show_row_user_port.execute(user_id)
 
-        if new_payload.get("email"):
-            new_payload["emailVerified"] = False
-
-            attributes = user.get("attributes", {})
-            attributes["email_set_at"] = [str(int(time.time()))]
-
-            new_payload["attributes"] = attributes
-
         fields_name = ("username", "email", "firstName", "lastName", "attributes")
         for field_name in fields_name:
             if field_name not in new_payload:

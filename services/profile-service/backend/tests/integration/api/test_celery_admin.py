@@ -19,7 +19,12 @@ class TestCeleryAdminApps:
 
         assert response.status_code == status.HTTP_200_OK
         task_names = {task["name"] for task in response.json()}
-        assert "celery-send-verify-email-task" in task_names
+        assert {
+            "celery-send-email-task",
+            "celery-send-set-password-email-task",
+            "celery-delete-disabled-users-task",
+        } <= task_names
+        assert "celery-send-verify-email-task" not in task_names
 
     @pytest.mark.integration
     @pytest.mark.asyncio

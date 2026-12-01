@@ -13,7 +13,6 @@ class TestCreateUserRouter:
         self,
         client,
         fake_keycloak,
-        celery_send_task,
     ):
         response = await client.post(
             "/api/v1/users/create",
@@ -34,9 +33,7 @@ class TestCreateUserRouter:
         assert user_id in fake_keycloak.users
         assert fake_keycloak.users[user_id]["username"] == "new-user"
         assert fake_keycloak.users[user_id]["email"] == "new-user@example.com"
-
-        celery_send_task.assert_called_once()
-        assert celery_send_task.call_args.args[0] == ("celery-send-verify-email-task")
+        assert fake_keycloak.users[user_id]["emailVerified"] is True
 
     @pytest.mark.integration
     @pytest.mark.asyncio
