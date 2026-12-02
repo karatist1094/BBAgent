@@ -141,6 +141,8 @@ def _build_trace(run: RunRecord) -> list[dict[str, Any]]:
             continue
         if item.get("step_id"):
             entry["step_id"] = str(item["step_id"])
+        if item.get("recorded_at"):
+            entry["at"] = item["recorded_at"]
         trace.append(entry)
     return trace
 
@@ -567,7 +569,10 @@ def _enqueue_next_step(
         "schema_version": 1, "run_id": run.run_id, "step_id": step_id, "trace_id": trace_id,
         "allowed_actions": action_names,
     }
-    raw_history = _loads_list(run.history_json)[-50:]
+    raw_history = [
+        {key: value for key, value in item.items() if key != "recorded_at"}
+        for item in _loads_list(run.history_json)[-50:]
+    ]
     raw_observations = _loads_list(run.observations_json)[-20:]
     history, observations = _trim_context_to_budget(
         run.active_message,
@@ -619,7 +624,7 @@ def _enqueue_next_step(
 
 def _append_history(run: RunRecord, item: dict[str, Any]) -> None:
     history = _loads_list(run.history_json)
-    history.append(scrub_secrets(item))
+    history.append(scrub_secrets(item | {"recorded_at": utcnow().isoformat()}))
     run.history_json = _dumps(history[-50:])
 
 

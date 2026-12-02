@@ -7,13 +7,11 @@ import logging
 import os
 import re
 import secrets
-import subprocess
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from urllib.parse import quote, urlencode, urlsplit
 from uuid import UUID, uuid4
 
@@ -21,13 +19,12 @@ import httpx
 import psycopg
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
-from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -355,8 +352,14 @@ def normalize_run_updated(current: dict, data: dict, event_time: str | None = No
         "answer": answer,
         "upstream_version": version,
     }
-    if status == "working" and data.get("activity") in ("assistant", "bank", "rules", "draft"):
-        updated["activity"] = data["activity"]
+    activity = data.get("activity") or current.get("activity")
+    if status == "working" and activity in ("assistant", "bank", "rules", "draft"):
+        updated["activity"] = activity
+    stages = current.get("stages", [])
+    stage = updated.get("activity") or status
+    if not stages or stages[-1]["code"] != stage:
+        stages = (stages + [{"code": stage, "at": event_time}])[-24:]
+    updated["stages"] = stages
     if payment is not None:
         updated["payment"] = payment
         history = current.get("payment_history", []) if payment["id"] == (current.get("payment") or {}).get("id") else []
@@ -399,6 +402,16 @@ def normalize_run_updated(current: dict, data: dict, event_time: str | None = No
         value = data.get(field) if field in data else current.get(field)
         if value is not None:
             updated[field] = value
+
+    if "trace" in data and payment is not None and payment["id"] == (current.get("payment") or {}).get("id"):
+        trace = updated.get("trace") or []
+        decision_ids = {step.get("decision_id") for step in trace if step.get("operation") == "POST /sign"}
+        local_signatures = [
+            step for step in current.get("trace", [])
+            if step.get("operation") == "POST /sign" and step.get("decision_id") not in decision_ids
+        ]
+        if local_signatures:
+            updated["trace"] = trace + local_signatures
 
     raw_choices = data.get("choices") if "choices" in data else data.get("clarify_options") if "clarify_options" in data else data.get("options")
     if raw_choices is not None:
@@ -735,7 +748,10 @@ async def chat(body: Chat, request: Request, idempotency_key: str = Header(min_l
         raise HTTPException(422, "Введите запрос.")
     previous = json.loads(owned(row["id"], body.continuation_id)["data"]) if body.continuation_id else None
     run_id, trace = str(uuid4()), str(uuid4())
-    data = {"status": "working", "answer": "Обрабатываем запрос…"}
+    data = {
+        "status": "working", "answer": "Обрабатываем запрос…",
+        "stages": [{"code": "working", "at": now()}],
+    }
     version = 0
     if not BROKERS:
         declined = body.message.strip().lower().rstrip(".!") in {"нет", "отмени", "отмена", "отменить платёж"}
@@ -842,6 +858,7 @@ async def voice_transcribe(request: Request):
 
 async def _voice_events(content: bytes, content_type: str, req_id: str):
     unavailable = "Распознавание пока недоступно. Запись сохранена для повтора."
+    yield '{"type":"status","stage":"uploaded"}\n'
     try:
         async with (
             httpx.AsyncClient(timeout=VOICE_TIMEOUT, trust_env=False) as client,
@@ -866,6 +883,9 @@ async def _voice_events(content: bytes, content_type: str, req_id: str):
                 if not isinstance(event, dict):
                     raise ValueError("Invalid voice event")
                 kind = event.get("type")
+                if kind == "status" and event.get("stage") in ("decoding", "recognizing"):
+                    yield json.dumps({"type": kind, "stage": event["stage"]}) + "\n"
+                    continue
                 if kind == "error":
                     if event.get("code") == 422:
                         unavailable = "Не удалось распознать речь. Попробуйте записать ещё раз."
@@ -970,20 +990,12 @@ async def events(run_id: str, request: Request, after: int = -1):
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
-def _speech_file(text: str) -> Path:
-    with NamedTemporaryFile(prefix="bbagent-speech-", suffix=".wav", delete=False) as output:
-        path = Path(output.name)
-    try:
-        subprocess.run(
-            ["espeak-ng", "-b", "1", "-v", "ru", "-s", "180", "-w", str(path), "--stdin"],
-            input=text.encode("utf-8"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            check=True, timeout=5,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        path.unlink(missing_ok=True)
-        logger.warning("Speech synthesis failed type=%s", type(exc).__name__)
-        raise HTTPException(503, "Озвучивание ответа временно недоступно.") from None
-    return path
+async def _close_speech(process: asyncio.subprocess.Process):
+    if process.returncode is None:
+        with suppress(ProcessLookupError):
+            process.kill()
+    # Drain any buffered stdout before waiting for the transport to close.
+    await asyncio.shield(process.communicate())
 
 
 @app.get("/runs/{run_id}/speech")
@@ -994,10 +1006,39 @@ async def run_speech(run_id: str, request: Request):
     text = data.get("answer")
     if data["status"] in {"working", "submitting"} or not isinstance(text, str) or not text.strip():
         raise HTTPException(409, "Ответ ещё не готов к озвучиванию.")
-    path = await run_in_threadpool(_speech_file, text[:4000])
-    return FileResponse(
-        path, media_type="audio/wav", headers={"Cache-Control": "private, no-store"},
-        background=BackgroundTask(path.unlink, missing_ok=True),
+    process = None
+    try:
+        process = await asyncio.create_subprocess_exec(
+            "espeak-ng", "-b", "1", "-v", "ru", "-s", "180", "--stdout", "--stdin",
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        process.stdin.write(text[:4000].encode("utf-8"))
+        await asyncio.wait_for(process.stdin.drain(), 5)
+        process.stdin.close()
+        first = await asyncio.wait_for(process.stdout.read(16_384), 5)
+        if not first:
+            raise OSError("Speech synthesizer returned no audio")
+    except (OSError, TimeoutError, NotImplementedError) as exc:
+        if process is not None:
+            await _close_speech(process)
+        logger.warning("Speech synthesis failed type=%s", type(exc).__name__)
+        raise HTTPException(503, "Озвучивание ответа временно недоступно.") from None
+    except asyncio.CancelledError:
+        if process is not None:
+            await _close_speech(process)
+        raise
+
+    async def stream_speech():
+        try:
+            yield first
+            while chunk := await asyncio.wait_for(process.stdout.read(32_768), 5):
+                yield chunk
+        finally:
+            await _close_speech(process)
+
+    return StreamingResponse(
+        stream_speech(), media_type="audio/wav",
+        headers={"Cache-Control": "private, no-store", "X-Accel-Buffering": "no"},
     )
 
 

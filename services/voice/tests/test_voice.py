@@ -115,6 +115,8 @@ def test_transcribe_stream_exposes_segments_and_one_final_transcript():
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("application/x-ndjson")
     assert [json.loads(line) for line in response.iter_lines()] == [
+        {"type": "status", "stage": "decoding"},
+        {"type": "status", "stage": "recognizing"},
         {"type": "partial", "text": "Переведи 500 BYN"},
         {"type": "partial", "text": "Переведи 500 BYN на счёт аренды"},
         {"type": "final", "text": "Переведи 500 BYN на счёт аренды", "language": "ru", "duration_ms": 1000},
@@ -174,8 +176,8 @@ def test_openrouter_transcribes_only_valid_audio_with_zdr(openrouter, monkeypatc
             assert (audio.getnchannels(), audio.getframerate(), audio.getnframes()) == (1, 16_000, 16_000)
         return httpx.Response(200, json={"text": " Оплата\n счёта "})
 
-    client_class = httpx.Client
-    monkeypatch.setattr(voice_app.httpx, "Client", lambda **kwargs: client_class(
+    client_class = httpx.AsyncClient
+    monkeypatch.setattr(voice_app.httpx, "AsyncClient", lambda **kwargs: client_class(
         transport=httpx.MockTransport(handle), **kwargs,
     ))
     with TestClient(voice_app.app) as client:
@@ -205,8 +207,8 @@ def test_openrouter_fails_closed(openrouter, monkeypatch, upstream):
         urls.append(str(request.url))
         return upstream
 
-    client_class = httpx.Client
-    monkeypatch.setattr(voice_app.httpx, "Client", lambda **kwargs: client_class(
+    client_class = httpx.AsyncClient
+    monkeypatch.setattr(voice_app.httpx, "AsyncClient", lambda **kwargs: client_class(
         transport=httpx.MockTransport(handle), **kwargs,
     ))
     response = TestClient(voice_app.app).post(

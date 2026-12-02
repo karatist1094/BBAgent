@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { startVoicePreview } from './voicePreview';
 import './style.css';
 
 type Session = { csrf: string; demo: boolean; can_sign: boolean; balance: string | null };
@@ -11,11 +12,13 @@ type Payment = {
 type MxReceipt = { id?: string; type?: string; message_type?: string; status?: string; at?: string; reason?: string; stage?: string; receipt_id?: string };
 type ReconciliationEntry = { status: string; at?: string; note?: string };
 type PaymentStatusEntry = { version: number; code: string; label: string; at?: string };
-type BankResult = {
+type AccountBalance = { account_id?: string; available?: string; balance?: string; currency?: string };
+type BankResult = AccountBalance & {
   stage?: string; reason?: string; reason_code?: string; next_step?: string; reconciliation?: string;
   document_id?: string; display_status?: string; document_date?: string; signed_at?: string;
   bank_accepted_at?: string; settled_at?: string; credited_at?: string; returned_at?: string;
   receipts?: MxReceipt[]; mx_events?: MxReceipt[]; reconciliation_history?: ReconciliationEntry[];
+  operation?: string; accounts?: AccountBalance[];
 };
 type SourceItem = {
   id: string; type?: string; label?: string; recipient?: string; date?: string;
@@ -27,6 +30,7 @@ type Forecast = {
   currency: string; balance: string; incoming: string; outgoing: string; expected: string;
   horizon: string; balance_date?: string; target_date?: string;
   assumptions: string[]; gaps: string[]; sources?: string[];
+  shortfall_amount?: string;
 };
 type Run = {
   run_id: string; version: number; trace_id: string; message?: string; status: string; answer: string;
@@ -39,10 +43,18 @@ type Run = {
   trace?: TraceStep[];
   forecast?: Forecast;
   activity?: 'assistant' | 'bank' | 'rules' | 'draft';
+  stages?: { code: string; at?: string }[];
 };
 type DocumentFields = { recipient: string; amount: string; currency: string; purpose: string };
-type MxEntry = Partial<DocumentFields> & { id?: string; account?: string; status?: string; reasons?: string[] };
-type MxDocument = { format: string; id: string; created_at: string; groups: MxEntry[]; transactions: MxEntry[] };
+type MxEntry = Partial<DocumentFields> & {
+  id?: string; account?: string; status?: string; reasons?: string[]; reference_id?: string; reference_format?: string;
+  status_counts?: { status: string; count: number }[];
+};
+type MxDocument = {
+  format: string; id: string; created_at: string; groups: MxEntry[]; transactions: MxEntry[];
+  totals: { currency: string; amount: string }[]; warnings: string[];
+  amount_count: number;
+};
 type RecognizedDocument = { text: string; fields: Partial<DocumentFields>; method: 'text' | 'ocr' | 'mx'; mx?: MxDocument };
 type DocumentReview =
   | { status: 'reading'; name: string }
@@ -67,17 +79,34 @@ function money(amount: string, currency = 'BYN') {
   return sign + BigInt(units).toLocaleString('ru-BY') + ',' + fraction.padEnd(2, '0') + '\u00a0' + currency;
 }
 
+function BalanceSummary({ bank }: { bank: BankResult }) {
+  const balances = (bank.accounts?.length ? bank.accounts : [bank]).filter(account => account.available != null || account.balance != null);
+  if (!balances.length) return null;
+  return <section className="money-summary forecast-summary" aria-label="Доступные средства">
+    {balances.map(({ account_id, available, balance, currency }, index) => <div key={account_id ?? index}>
+      <span>{account_id ? `Доступно на счёте ${account_id}` : 'Доступно на счёте'}</span>
+      <strong>{money(String(available ?? balance), currency)}</strong>
+    </div>)}
+  </section>;
+}
+
 const activityLabels = {
   assistant: 'Помощник анализирует запрос…',
   bank: 'Получаем данные из банка…',
   rules: 'Проверяем банковские правила…',
   draft: 'Готовим черновик платежа…',
-};
+} as const;
 const runLabels: Record<string, string> = {
   working: 'Запрос получен', submitting: 'Ожидаем ответ банка…', waiting_documents: 'Банк ожидает документы',
   waiting_confirmation: 'Ждёт подтверждения', clarify: 'Требуется уточнение',
-  complete: 'Завершён', cancelled: 'Отменён', failed: 'Не выполнен',
+  complete: 'Завершён', answered: 'Завершён', cancelled: 'Отменён', failed: 'Не выполнен',
 };
+const stageLabels: Record<string, string> = { ...runLabels, ...activityLabels };
+const voiceStages = {
+  uploading: 'Отправляем запись…', uploaded: 'Запись получена…',
+  decoding: 'Подготавливаем звук…', recognizing: 'Распознаём речь…',
+} as const;
+type VoiceStage = keyof typeof voiceStages;
 const pendingStatuses = ['working', 'submitting', 'waiting_confirmation', 'waiting_documents'];
 const mxLabels: Record<string, string> = {
   'pain.001.001.09': 'Платёжное поручение',
@@ -92,47 +121,72 @@ const mxStatusLabels: Record<string, string> = {
 };
 
 function MxReport({ mx }: { mx: MxDocument }) {
+  const isStatusReport = mx.format === 'pacs.002.001.10';
+  const amountLabel = mx.format === 'pacs.004.001.09' ? 'К возврату по MX'
+    : isStatusReport ? 'Сумма исходных операций' : 'Сумма операций по MX';
   return <section className="mx-report" aria-label="Отчёт MX">
     <h3>{mxLabels[mx.format] ?? 'Документ MX'}</h3>
     <p className="hint"><code>{mx.format}</code> · {formatTimestamp(mx.created_at)}</p>
     <p className="hint">Номер сообщения <code>{mx.id}</code></p>
-    <p className="hint">Источник статусов и сумм — загруженный файл.</p>
+    <p className="hint">Загруженный файл · Операций: {mx.transactions.length}{mx.groups.length > 0 && ` · Групп: ${mx.groups.length}`}</p>
+    {!!mx.totals?.length && <div className="money-summary forecast-summary" aria-label={amountLabel}>
+      {mx.totals.map(({ currency, amount }) => <div key={currency}>
+        <span>{amountLabel}</span><strong>{money(amount, currency)}</strong>
+      </div>)}
+    </div>}
+    {mx.amount_count > 0 && mx.amount_count < mx.transactions.length &&
+      <p className="hint">Суммы указаны для {mx.amount_count} из {mx.transactions.length} операций.</p>}
+    {mx.warnings?.map(warning => <p key={warning} className="mx-warning">{warning}</p>)}
+    {mx.transactions.length === 0 && mx.groups.length === 0 && <p className="hint">В файле нет отдельных записей об операциях.</p>}
     {[...mx.groups.map(entry => ({ entry, label: 'Группа' })), ...mx.transactions.map(entry => ({ entry, label: 'Операция' }))]
       .map(({ entry, label }, index) => <section key={index} className="mx-entry">
         <h4>{label}{entry.id && <> <code>{entry.id}</code></>}</h4>
-        {entry.status && <p><span className="status">{mxStatusLabels[entry.status] ?? 'Код статуса'} · {entry.status}</span></p>}
-        {entry.recipient && <p>{entry.recipient}</p>}
-        {entry.account && <p className="hint"><code>{entry.account}</code></p>}
-        {entry.purpose && <p>{entry.purpose}</p>}
+        {entry.status ? <p><span className="status" data-mx-status={entry.status}>{mxStatusLabels[entry.status] ?? 'Код статуса MX'} · {entry.status}</span></p>
+          : isStatusReport && <p className="hint">Статус этой записи в файле отсутствует.</p>}
+        {entry.reference_format && <p className="hint">Исходный формат <code>{entry.reference_format}</code></p>}
+        {entry.reference_id && <p className="hint">Исходное сообщение <code>{entry.reference_id}</code></p>}
+        {entry.recipient && <p>Получатель · {entry.recipient}</p>}
+        {entry.account && <p className="hint">Счёт · <code>{entry.account}</code></p>}
+        {entry.purpose && <p>Назначение · {entry.purpose}</p>}
         {entry.amount && <p className="mx-amount">{money(entry.amount, entry.currency)}</p>}
+        {entry.status_counts?.map(({ status, count }, index) =>
+          <p key={index}>{mxStatusLabels[status] ?? 'Код статуса MX'} · {status} · {count}</p>)}
         {entry.reasons?.map((reason, reasonIndex) => <p key={reasonIndex}>Причина по MX · {reason}</p>)}
       </section>)}
   </section>;
 }
 
-function ProgressiveAnswer({ text, animate }: { text: string; animate: boolean }) {
+function ProgressiveAnswer({ text, animate, onComplete }: { text: string; animate: boolean; onComplete: () => void }) {
+  const completion = useRef(onComplete);
   const [offset, setOffset] = useState(animate ? 0 : text.length);
   useEffect(() => {
     if (!animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       setOffset(text.length);
+      completion.current();
       return;
     }
-    const characters = Array.from(text);
+    const characters = typeof Intl.Segmenter === 'function'
+      ? Array.from(new Intl.Segmenter('ru').segment(text), part => part.segment) : Array.from(text);
+    let end = 0;
+    const offsets = characters.map(character => end += character.length);
     const start = performance.now();
-    const delay = Math.min(20, 2200 / Math.max(1, characters.length));
+    const delay = Math.min(22, 2400 / Math.max(1, offsets.length));
     let frame = 0;
     function reveal(now: number) {
-      const count = Math.min(characters.length, 1 + Math.floor((now - start) / delay));
-      setOffset(characters.slice(0, count).join('').length);
-      if (count < characters.length) frame = requestAnimationFrame(reveal);
+      const count = Math.min(offsets.length, 1 + Math.floor((now - start) / delay));
+      setOffset(offsets[count - 1] ?? 0);
+      if (count < offsets.length) frame = requestAnimationFrame(reveal);
+      else completion.current();
     }
     frame = requestAnimationFrame(reveal);
     return () => cancelAnimationFrame(frame);
   }, [text, animate]);
-  return <p className="answer-text" aria-live={offset === text.length ? 'polite' : 'off'}>{text.slice(0, offset)}</p>;
+  return <p className="answer-text" aria-live="polite" aria-busy={offset < text.length}>{text.slice(0, offset)}</p>;
 }
 
-async function readVoiceResponse(response: Response, onPartial: (text: string) => void): Promise<string> {
+async function readVoiceResponse(
+  response: Response, onPartial: (text: string) => void, onStage: (stage: VoiceStage) => void,
+): Promise<string> {
   if (!response.ok || !response.headers.get('content-type')?.includes('application/x-ndjson')) {
     const data = await response.json();
     if (response.ok && typeof data.text === 'string') return data.text;
@@ -152,6 +206,7 @@ async function readVoiceResponse(response: Response, onPartial: (text: string) =
         const event = JSON.parse(line);
         if (event.type === 'final') return event.text;
         if (event.type === 'partial') onPartial(event.text);
+        if (event.type === 'status' && Object.hasOwn(voiceStages, event.stage)) onStage(event.stage);
         if (event.type === 'error') throw new Error(event.detail);
       }
     }
@@ -358,7 +413,10 @@ function App() {
   const recognizingDocument = documentReview?.status === 'reading';
   const [voiceRetry, setVoiceRetry] = useState<Blob>();
   const [partialVoice, setPartialVoice] = useState('');
+  const [voiceStage, setVoiceStage] = useState<VoiceStage>('uploading');
+  const voicePreview = useRef<() => void>(null);
   const [spokenRun, setSpokenRun] = useState<string>();
+  const [speechLoading, setSpeechLoading] = useState(false);
   const [localVoice, setLocalVoice] = useState<SpeechSynthesisVoice>();
   const speech = useRef<SpeechSynthesisUtterance | null>(null);
   const speechAudio = useRef<HTMLAudioElement | null>(null);
@@ -386,6 +444,7 @@ function App() {
 
   useEffect(() => () => {
     window.clearTimeout(recordingTimeout.current);
+    voicePreview.current?.();
     if (mediaRecorder.current) mediaRecorder.current.onstop = null;
     microphone.current?.getTracks().forEach(track => track.stop());
     speechAudio.current?.pause();
@@ -417,6 +476,7 @@ function App() {
       audio.load();
     }
     setSpokenRun(undefined);
+    setSpeechLoading(false);
   }
 
   function speak(run: Run) {
@@ -424,6 +484,7 @@ function App() {
     stopSpeech();
     if (wasPlaying) return;
     setSpokenRun(run.run_id);
+    setSpeechLoading(true);
     if (!localVoice) {
       const audio = new Audio('/runs/' + encodeURIComponent(run.run_id) + '/speech');
       speechAudio.current = audio;
@@ -437,6 +498,9 @@ function App() {
       };
       audio.onended = finished;
       audio.onerror = failed;
+      audio.onplaying = () => {
+        if (speechAudio.current === audio) setSpeechLoading(false);
+      };
       void audio.play().catch(failed);
       return;
     }
@@ -448,8 +512,12 @@ function App() {
       if (speech.current !== utterance) return;
       speech.current = null;
       setSpokenRun(undefined);
+      setSpeechLoading(false);
     };
     utterance.onend = finished;
+    utterance.onstart = () => {
+      if (speech.current === utterance) setSpeechLoading(false);
+    };
     utterance.onerror = () => {
       if (speech.current !== utterance) return;
       finished();
@@ -568,8 +636,10 @@ function App() {
 
   async function recognize(file: File) {
     if (!session || busy || recording || requestingMicrophone || transcribing || recognizingDocument) return;
-    if (file.size > 8 * 1024 * 1024) {
-      setDocumentReview({ status: 'failed', name: file.name, error: 'Файл слишком большой. Максимум 8 МБ.' });
+    const mx = /\.(?:xml|mx)$/i.test(file.name);
+    const maxBytes = mx ? 65_536 : 8 * 1024 * 1024;
+    if (file.size > maxBytes) {
+      setDocumentReview({ status: 'failed', name: file.name, error: mx ? 'MX-файл превышает лимит 64 КБ.' : 'Файл слишком большой. Максимум 8 МБ.' });
       return;
     }
     setDocumentReview({ status: 'reading', name: file.name });
@@ -590,7 +660,7 @@ function App() {
 
   async function transcribe(blob: Blob) {
     if (!session) return;
-    setTranscribing(true); setError('');
+    setTranscribing(true); setVoiceStage('uploading'); setError('');
     const form = new FormData();
     form.append('file', blob, 'voice');
     try {
@@ -598,7 +668,7 @@ function App() {
         method: 'POST', credentials: 'same-origin',
         headers: { 'X-CSRF-Token': session.csrf, Accept: 'application/x-ndjson' }, body: form,
       });
-      const text = (await readVoiceResponse(response, setPartialVoice)).trim();
+      const text = (await readVoiceResponse(response, setPartialVoice, setVoiceStage)).trim();
       setVoiceRetry(undefined);
       if (text) {
         setDraft(prev => (prev.trim() ? `${prev.trim()} ${text}` : text).slice(0, 4000));
@@ -623,6 +693,7 @@ function App() {
       return;
     }
     setError('');
+    setPartialVoice('');
     stopSpeech();
     setRequestingMicrophone(true);
     try {
@@ -636,6 +707,8 @@ function App() {
       };
       recorder.onstop = () => {
         window.clearTimeout(recordingTimeout.current);
+        voicePreview.current?.();
+        voicePreview.current = null;
         stream.getTracks().forEach(track => track.stop());
         microphone.current = null;
         mediaRecorder.current = null;
@@ -649,6 +722,8 @@ function App() {
       };
       mediaRecorder.current = recorder;
       recorder.start();
+      const track = stream.getAudioTracks()[0];
+      if (track) voicePreview.current = startVoicePreview(track, setPartialVoice);
       recordingTimeout.current = window.setTimeout(() => {
         if (recorder.state === 'recording') recorder.stop();
       }, 59_000);
@@ -734,11 +809,15 @@ function App() {
             {!run.payment && <p className="run-status" role="status"><span className="status">{run.status === 'working' && run.activity
               ? activityLabels[run.activity] : runLabels[run.status] ?? 'Статус уточняется'}</span></p>}
             {run.status !== 'working' && (!run.payment || run.answer !== run.bank_status) &&
-              <ProgressiveAnswer key={run.answer} text={run.answer} animate={animatedRuns.current.has(run.run_id) && !run.payment && !run.forecast} />}
+              <ProgressiveAnswer key={run.answer} text={run.answer}
+                animate={animatedRuns.current.has(run.run_id) && !run.payment && !run.forecast}
+                onComplete={() => animatedRuns.current.delete(run.run_id)} />}
             {!pendingStatuses.includes(run.status) && <button type="button" className="text-button listen"
               onClick={() => speak(run)} disabled={recording || requestingMicrophone} aria-pressed={spokenRun === run.run_id}>
               {spokenRun === run.run_id ? 'Остановить озвучивание' : 'Прослушать ответ'}
             </button>}
+            {spokenRun === run.run_id && speechLoading && <p className="hint" role="status">Готовим озвучивание…</p>}
+            {!run.payment && !run.forecast && run.bank_result?.operation === 'Balance' && <BalanceSummary bank={run.bank_result} />}
             {!run.payment && run.next_step && run.next_step !== run.answer && <p className="hint">{run.next_step}</p>}
             {offline.includes(run.run_id) && pendingStatuses.includes(run.status) && <small role="status">Восстанавливаем соединение…</small>}
             {!!run.choices?.length && <div className="choices" role="group" aria-label="Варианты выбора">{run.choices.map((choice, idx) =>
@@ -775,6 +854,8 @@ function App() {
               <div className="money-summary forecast-summary">
                 <div><span>Плановые списания</span><strong>{money(run.forecast.outgoing, run.forecast.currency)}</strong></div>
                 <div><span>Прогноз остатка</span><strong>{money(run.forecast.expected, run.forecast.currency)}</strong></div>
+                {run.forecast.shortfall_amount && !/^0(?:\.0+)?$/.test(run.forecast.shortfall_amount) &&
+                  <div><span>Не хватает</span><strong>{money(run.forecast.shortfall_amount, run.forecast.currency)}</strong></div>}
               </div>
               <dl>
                 {([['Текущий остаток', run.forecast.balance], ['Поступления', run.forecast.incoming]]).map(([label, value]) =>
@@ -785,9 +866,12 @@ function App() {
               {!!run.forecast.sources?.length && <p className="hint">Расчёт использует банковский остаток и известные будущие операции. Источники показаны выше.</p>}
             </section>}
             {run.payment && <PaymentCard key={run.payment.id + ':' + run.payment.version} run={run} payment={run.payment} session={session} refresh={() => refresh(run.run_id)} />}
-            {(!!run.trace?.length || (run.trace_id && ['working', 'submitting'].includes(run.status))) && <div className="explain">
+            {(!!run.trace?.length || !!run.stages?.length || (run.trace_id && ['working', 'submitting'].includes(run.status))) && <div className="explain">
               <details id={'trace-' + run.run_id} open={['working', 'submitting'].includes(run.status)}>
                 <summary>Шаги запроса{turnSteps(run).length ? ` (${turnSteps(run).length})` : ''}</summary>
+                {!!run.stages?.length && <ol className="run-stages" aria-label="Статусы запроса">{run.stages.map((stage, index) =>
+                  <li key={index}><strong>{stageLabels[stage.code] ?? stage.code}</strong>
+                    {stage.at && <time dateTime={stage.at}>{formatTimestamp(stage.at)}</time>}</li>)}</ol>}
                 {!!run.trace?.length && <ol>{turnSteps(run).map((step, index, steps) => <li key={index} id={step.step_id && steps.findIndex(candidate => candidate.step_id === step.step_id) === index ? `step-${run.run_id}-${step.step_id}` : undefined}>
                   <strong>{traceLabels[step.operation] ?? step.operation}</strong>
                   <span>{step.outcome?.startsWith("Шаг ") && traceLabels[step.operation] ? "" : step.outcome}</span>
@@ -811,7 +895,8 @@ function App() {
             <strong>{documentReview.name}</strong>
             <span className="status" role="status">{{
               reading: 'Читаем файл…', failed: 'Файл не прочитан',
-              ready: documentReview.status === 'ready' && documentReview.mx ? 'MX проверен по схеме' : 'Готов к проверке реквизитов',
+              ready: documentReview.status === 'ready' && documentReview.mx
+                ? (documentReview.mx.warnings?.length ? 'MX требует сверки' : 'MX проверен по схеме') : 'Готов к проверке реквизитов',
               inserted: 'Реквизиты в сообщении',
             }[documentReview.status]}</span>
             {documentReview.status !== 'reading' && <button type="button" className="text-button" onClick={() => setDocumentReview(undefined)}>Убрать файл</button>}
@@ -840,7 +925,7 @@ function App() {
           </>}
         </section>}
         {(busy || transcribing || recording || requestingMicrophone) && <p className="hint" role="status">
-          {requestingMicrophone ? 'Ожидаем доступ к микрофону…' : recording ? 'Идёт запись голоса…' : transcribing ? 'Распознаём речь…' : 'Отправляем запрос…'}
+          {requestingMicrophone ? 'Ожидаем доступ к микрофону…' : recording ? 'Идёт запись голоса…' : transcribing ? voiceStages[voiceStage] : 'Отправляем запрос…'}
         </p>}
         {partialVoice && <p className="voice-preview">{partialVoice}</p>}
         <form className="composer" onSubmit={event => { event.preventDefault(); void send(draft.trim()); }}>

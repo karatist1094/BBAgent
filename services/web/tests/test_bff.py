@@ -319,6 +319,37 @@ def test_normalize_run_updated_structured_fields():
     assert updated["next_step"] == "Уточните контрагента"
 
 
+def test_payment_signature_trace_survives_bank_snapshots():
+    signature = {"operation": "POST /sign", "decision_id": "approval-1", "outcome": "Принят банком"}
+    upstream = {"operation": "bank_read:get_payment", "outcome": "SETTLED"}
+    current = {"payment": {"id": "p1"}, "trace": [signature]}
+    snapshot = {"version": 3, "payment": {"id": "p1"}, "trace": [upstream]}
+
+    settled = normalize_run_updated(current, snapshot)
+    credited = normalize_run_updated(settled, snapshot | {"version": 4})
+    assert credited["trace"] == [upstream, signature]
+    assert normalize_run_updated(
+        credited, snapshot | {"version": 5, "trace": [upstream, signature]}
+    )["trace"] == [upstream, signature]
+    assert normalize_run_updated(
+        credited, snapshot | {"version": 6, "payment": {"id": "p2"}}
+    )["trace"] == [upstream]
+
+
+def test_run_stages_survive_collapsed_snapshots_without_duplicate_updates():
+    current = {"status": "working", "stages": [{"code": "working", "at": None}]}
+    for version, (state, activity) in enumerate((
+        ("RUNNING", "assistant"),
+        ("RUNNING", "bank"),
+        ("RUNNING", None),
+        ("RUNNING", "assistant"),
+        ("COMPLETED", None),
+    ), 1):
+        current = normalize_run_updated(current, {"version": version, "state": state, "activity": activity})
+    assert [stage["code"] for stage in current["stages"]] == ["working", "assistant", "bank", "assistant", "complete"]
+    assert "activity" not in current
+
+
 def test_security_headers_and_pii_masking():
     client = TestClient(app)
     res = client.get("/health")
@@ -374,6 +405,9 @@ def test_mx_recognition_validates_bank_examples_and_does_not_change_payment_stat
         assert report["mx"]["format"] == version
         assert len(report["mx"]["transactions"]) == 1
         assert report["mx"]["transactions"][0] | fields == report["mx"]["transactions"][0]
+        assert report["mx"]["totals"] == (
+            [] if version == "pacs.002.001.10" else [{"currency": "BYN", "amount": "500000.00"}]
+        )
 
     report_bytes = (examples / "pacs.002.001.10.xml").read_bytes()
     for invalid in (
@@ -385,6 +419,37 @@ def test_mx_recognition_validates_bank_examples_and_does_not_change_payment_stat
             "/api/documents/recognize", headers=headers, files={"file": ("invalid.xml", invalid, "application/xml")}
         )
         assert response.status_code == 422
+    assert client.get("/runs").json() == []
+
+
+def test_mx_swift_envelope_currency_totals_and_count_warning():
+    client = TestClient(app, client=("mx-swift-test", 50000))
+    headers = {"X-CSRF-Token": client.get("/session").json()["csrf"]}
+    examples = Path(__file__).resolve().parents[2] / "bank" / "examples"
+    payload = (examples / "pain.001.001.09.xml").read_bytes().split(b"\n", 1)[1]
+    start = payload.index(b"<CdtTrfTxInf>")
+    end = payload.index(b"</CdtTrfTxInf>") + len(b"</CdtTrfTxInf>")
+    second = payload[start:end].replace(b'Ccy="BYN">500000.00', b'Ccy="EUR">0.03')
+    third = second.replace(b">0.03<", b">0.07<")
+    mixed = payload[:end] + second + third + payload[end:]
+    envelope = (
+        b'<DataPDU xmlns="urn:swift:saa:xsd:saa.2.0"><Body>'
+        b'<AppHdr xmlns="urn:iso:std:iso:20022:tech:xsd:head.001.001.02">'
+        b'<MsgDefIdr>pain.001.001.09</MsgDefIdr></AppHdr>' + mixed + b'</Body></DataPDU>'
+    )
+    response = client.post(
+        "/api/documents/recognize", headers=headers, files={"file": ("swift.xml", envelope, "application/xml")}
+    )
+    assert response.status_code == 200
+    mx = response.json()["mx"]
+    assert mx["amount_count"] == 3
+    assert mx["totals"] == [{"currency": "BYN", "amount": "500000.00"}, {"currency": "EUR", "amount": "0.10"}]
+    assert mx["warnings"] == ["В заголовке указано операций: 1. В файле найдено: 3."]
+    mismatched = envelope.replace(b"<MsgDefIdr>pain.001.001.09", b"<MsgDefIdr>pacs.002.001.10")
+    response = client.post(
+        "/api/documents/recognize", headers=headers, files={"file": ("swift.xml", mismatched, "application/xml")}
+    )
+    assert response.status_code == 422
     assert client.get("/runs").json() == []
 
 

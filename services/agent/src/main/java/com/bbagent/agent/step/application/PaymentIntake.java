@@ -14,6 +14,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 final class PaymentIntake {
+    static final String POSITIVE_AMOUNT_QUESTION = "Сумма платежа должна быть больше нуля. Укажите корректную сумму.";
     static final String AMOUNT_QUESTION = "Укажите сумму платежа.";
     static final String PURPOSE_QUESTION = "Укажите назначение платежа.";
     static final String CURRENCY_QUESTION = "Укажите валюту платежа (BYN, USD, EUR или RUB).";
@@ -66,6 +67,11 @@ final class PaymentIntake {
         }
         if (previous != null && previous.startsWith(NOT_FOUND)) {
             return reply(request, previous, "Проверьте название получателя или его реквизиты.");
+        }
+        if (POSITIVE_AMOUNT_QUESTION.equals(previous)) {
+            return reply(request, "В предыдущем запросе сумма платежа была нулевой или отрицательной. "
+                    + "Платёж можно подготовить только на положительную сумму. Черновик не создан.",
+                    "Укажите сумму больше нуля.");
         }
         if (isDetailsQuestion(previous)) {
             return reply(request, "Для черновика нужны полные реквизиты. " + previous, null);
@@ -180,8 +186,19 @@ final class PaymentIntake {
     }
 
     private static String previousAnswer(StepRequest request) {
-        return request.getHistory().reversed().stream().filter(item -> "assistant".equals(item.getRole()))
-                .map(HistoryItem::getContent).findFirst().orElse(null);
+        boolean skippedCurrentMessage = false;
+        for (HistoryItem item : request.getHistory().reversed()) {
+            if ("assistant".equals(item.getRole())) {
+                return item.getContent();
+            }
+            if ("user".equals(item.getRole())) {
+                if (skippedCurrentMessage || !request.getMessage().strip().equals(item.getContent().strip())) {
+                    return null;
+                }
+                skippedCurrentMessage = true;
+            }
+        }
+        return null;
     }
 
     private static StepResponse reply(StepRequest request, String text, String nextStep) {

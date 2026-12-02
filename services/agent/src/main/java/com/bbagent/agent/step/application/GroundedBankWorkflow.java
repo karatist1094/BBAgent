@@ -41,6 +41,8 @@ final class GroundedBankWorkflow {
             "(?iuU)^(?:оплати|заплати)\\h+(?:сч[её]т\\h+)?(.{1,120}?)\\h+на\\h+"
                     + "(\\d{1,12}(?:\\h\\d{3}){0,3}(?:[.,]\\d{1,2})?)\\h+([a-z]{3})\\h+(за\\h+.{1,207})$");
     private static final String MONTH_NAMES = "январь|февраль|март|апрель|май|июнь|июль|август|сентябрь|октябрь|ноябрь|декабрь";
+    private static final Pattern TRANSACTION_PERIOD_FOLLOW_UP = Pattern.compile(
+            "(?iuU)^(?:а\\h+)?за\\h+(" + MONTH_NAMES + ")(?:\\h+(20[0-9]{2}))?[?!.]*$");
     private static final Pattern TRANSACTION_SEARCH = Pattern.compile(
             "(?iuU)^(?:найди|покажи)\\h+(последн(?:ий|юю)\\h+)?(?:плат[её]ж|операцию)\\h+(?:за|от|с|у|по)\\h+"
                     + "(.{1,120}?)(?:\\h+за\\h+(" + MONTH_NAMES + ")(?:\\h+(20[0-9]{2}))?)?[?!.]*$");
@@ -57,14 +59,60 @@ final class GroundedBankWorkflow {
     private GroundedBankWorkflow() {
     }
 
+    static StepResponse transactionPeriodFollowUp(StepRequest request, StepDecisionValidator decisions) {
+        Matcher period = TRANSACTION_PERIOD_FOLLOW_UP.matcher(request.getMessage().strip());
+        if (!period.matches()) {
+            return null;
+        }
+        BankReadArguments previous = decisions.previousTransactionSearch(request);
+        if (previous == null) {
+            return clarify(request, "Какие операции показать за этот месяц?", List.of(), List.of());
+        }
+        Observation latest = currentObservation(request);
+        if (latest != null && latest.getTransactions() != null) {
+            return transactionSearchResult(request, latest);
+        }
+
+        BankReadFilters original = previous.getFilters();
+        int month = List.of(MONTH_NAMES.split("\\|")).indexOf(period.group(1).toLowerCase(Locale.ROOT)) + 1;
+        YearMonth range;
+        if (period.group(2) != null) {
+            range = YearMonth.of(Integer.parseInt(period.group(2)), month);
+        } else if (original.getDateFrom() != null) {
+            range = YearMonth.of(LocalDate.parse(original.getDateFrom()).getYear(), month);
+        } else {
+            LocalDate asOf = bankDay(latest);
+            if (asOf == null) {
+                return latest == null
+                        ? read(request, BankReadOperation.LIST_ACCOUNTS, BankReadFilters.builder().build(), List.of())
+                        : clarify(request, "Укажите год для этого периода.", List.of(), List.of());
+            }
+            range = YearMonth.of(asOf.getYear() - (month > asOf.getMonthValue() ? 1 : 0), month);
+        }
+        BankReadFilters filters = original.toBuilder()
+                .dateFrom(range.atDay(1).toString()).dateTo(range.atEndOfMonth().toString()).cursor(null).build();
+        return read(request, BankReadOperation.GET_TRANSACTIONS, filters, List.of());
+    }
+
     static StepResponse sharedQueries(StepRequest request) {
         String message = request.getMessage().strip();
+        if (message.toLowerCase(Locale.ROOT).startsWith("почему") && !request.getObservations().isEmpty()) {
+            Observation last = request.getObservations().getLast();
+            String commandId = text(last.getAdditionalFields(), "command_id");
+            if (commandId != null && request.getHistory().stream().anyMatch(item ->
+                    item.getStepId() != null && commandId.equals("cmd-" + item.getStepId()))) {
+                StepResponse explanation = explainObservation(request, last);
+                if (explanation != null) {
+                    return explanation;
+                }
+            }
+        }
         Matcher search = TRANSACTION_SEARCH.matcher(message);
         Matcher repeat = NAMED_REPEAT.matcher(message);
-        boolean latestSearch = search.matches() && search.group(1) != null;
+        boolean specificSearch = search.matches() && (search.group(1) != null || search.group(3) != null);
         boolean namedRepeat = repeat.matches();
         boolean selectedDocument = message.toLowerCase(Locale.ROOT).startsWith(DOCUMENT_SELECTION);
-        if (!latestSearch && !namedRepeat && !selectedDocument) {
+        if (!specificSearch && !namedRepeat && !selectedDocument) {
             return null;
         }
         Observation latest = currentObservation(request);
@@ -72,7 +120,7 @@ final class GroundedBankWorkflow {
                 && (request.getHistory().isEmpty() || !"user".equals(request.getHistory().getLast().getRole()))) {
             return null;
         }
-        if (latestSearch) {
+        if (specificSearch) {
             return searchTransactions(request, search, latest);
         }
         if (namedRepeat) {
@@ -94,12 +142,6 @@ final class GroundedBankWorkflow {
         Observation latest = currentObservation(request);
         Observation lastStored = request.getObservations().isEmpty() ? null : request.getObservations().getLast();
         boolean why = message.toLowerCase(Locale.ROOT).startsWith("почему");
-        if (why && lastStored != null) {
-            StepResponse explanation = explainObservation(request, lastStored);
-            if (explanation != null) {
-                return explanation;
-            }
-        }
         if (why && isRefusalEvidence(lastStored) || isRefusalEvidence(latest)) {
             StepResponse refusal = insufficientFunds(request, latest, why);
             if (refusal != null) {
@@ -184,16 +226,7 @@ final class GroundedBankWorkflow {
             return null;
         }
         if (latest != null && latest.getTransactions() != null) {
-            List<Map<String, Object>> rows = latest.getTransactions();
-            if (rows.isEmpty()) {
-                return answer(request, "По заданным параметрам операции не найдены.",
-                        "Измените период или название контрагента.", latest.getId());
-            }
-            List<String> descriptions = rows.stream().limit(5).map(row ->
-                    "%s · %s %s · %s · %s (документ %s)".formatted(
-                            detail(row, "date"), detail(row, "amount"), detail(row, "currency"),
-                            detail(row, "counterparty_name"), detail(row, "purpose"), detail(row, "document_id"))).toList();
-            return answer(request, String.join("\n", descriptions), null, latest.getId());
+            return transactionSearchResult(request, latest);
         }
         BankReadFilters.BankReadFiltersBuilder filters = BankReadFilters.builder().query(query)
                 .limit(search.group(1) == null ? 5 : 1);
@@ -213,6 +246,19 @@ final class GroundedBankWorkflow {
         }
         return read(request, BankReadOperation.GET_TRANSACTIONS, filters.build(),
                 latest == null ? List.of() : List.of(latest.getId()));
+    }
+
+    private static StepResponse transactionSearchResult(StepRequest request, Observation latest) {
+        List<Map<String, Object>> rows = latest.getTransactions();
+        if (rows.isEmpty()) {
+            return answer(request, "По заданным параметрам операции не найдены.",
+                    "Измените период или название контрагента.", latest.getId());
+        }
+        List<String> descriptions = rows.stream().limit(5).map(row ->
+                "%s · %s %s · %s · %s (документ %s)".formatted(
+                        detail(row, "date"), detail(row, "amount"), detail(row, "currency"),
+                        detail(row, "counterparty_name"), detail(row, "purpose"), detail(row, "document_id"))).toList();
+        return answer(request, String.join("\n", descriptions), null, latest.getId());
     }
 
     private static StepResponse fridayForecast(StepRequest request, Matcher forecast, Observation latest) {
@@ -292,7 +338,7 @@ final class GroundedBankWorkflow {
             return null;
         }
         if (amount != null && amount.signum() <= 0) {
-            return clarify(request, "Сумма платежа должна быть больше нуля. Укажите корректную сумму.", List.of(), List.of());
+            return clarify(request, PaymentIntake.POSITIVE_AMOUNT_QUESTION, List.of(), List.of());
         }
         if (latest == null) {
             return read(request, BankReadOperation.FIND_COUNTERPARTY, BankReadFilters.builder().query(payee).build(), List.of());

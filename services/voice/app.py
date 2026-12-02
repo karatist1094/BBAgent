@@ -10,7 +10,7 @@ import subprocess
 import threading
 import time
 import wave
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from io import BytesIO
 from typing import Any
 
@@ -66,6 +66,13 @@ async def warm_model() -> None:
         logger.error("Whisper warmup failed type=%s", type(exc).__name__)
 
 
+def _openrouter_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        timeout=httpx.Timeout(65.0, connect=5.0), limits=httpx.Limits(keepalive_expiry=120),
+        follow_redirects=False, trust_env=False,
+    )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     if VOICE_PROVIDER not in {"local", "openrouter"}:
@@ -75,7 +82,12 @@ async def lifespan(app: FastAPI):
             raise RuntimeError("External speech recognition requires separate synthetic smoke opt-in")
         if not OPENROUTER_API_KEY or not OPENROUTER_STT_MODEL:
             raise RuntimeError("OpenRouter transcription requires an API key and a model")
-        yield
+        async with _openrouter_client() as client:
+            app.state.openrouter_client = client
+            try:
+                yield
+            finally:
+                app.state.openrouter_client = None
         return
     warmup = asyncio.create_task(warm_model())
     try:
@@ -173,6 +185,19 @@ def readiness():
 
 
 def _decode_audio(payload: bytes) -> bytes:
+    if payload.startswith(b"RIFF"):
+        try:
+            with wave.open(BytesIO(payload), "rb") as wav:
+                if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) == (1, 2, SAMPLE_RATE):
+                    frames = wav.getnframes()
+                    if frames > SAMPLE_RATE * MAX_AUDIO_SECONDS:
+                        raise HTTPException(422, "Audio exceeds the 60 second limit")
+                    samples = wav.readframes(frames)
+                    if not samples or len(samples) != frames * 2:
+                        raise HTTPException(422, "Audio contains no complete samples")
+                    return samples
+        except (wave.Error, EOFError):
+            pass
     try:
         decoded = subprocess.run(
             [
@@ -188,6 +213,9 @@ def _decode_audio(payload: bytes) -> bytes:
         ).stdout
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         raise HTTPException(422, "Unable to decode audio") from exc
+    except OSError as exc:
+        logger.error("Audio decoder unavailable type=%s", type(exc).__name__)
+        raise HTTPException(503, "Audio decoder is unavailable") from exc
     if not decoded:
         raise HTTPException(422, "Audio contains no samples")
     if len(decoded) > MAX_AUDIO_BYTES:
@@ -201,6 +229,7 @@ def _transcribe_local(samples: bytes):
         segments, info = get_whisper_model().transcribe(
             audio, vad_filter=WHISPER_VAD_FILTER, language=WHISPER_LANGUAGE,
             beam_size=WHISPER_BEAM_SIZE, best_of=WHISPER_BEAM_SIZE,
+            without_timestamps=True,
         )
         language = info.language or WHISPER_LANGUAGE or "unknown"
         for segment in segments:
@@ -211,7 +240,7 @@ def _transcribe_local(samples: bytes):
         raise HTTPException(503, "Speech inference is unavailable") from exc
 
 
-def _transcribe_openrouter(samples: bytes) -> tuple[str, str]:
+async def _transcribe_openrouter(samples: bytes, client: httpx.AsyncClient | None) -> tuple[str, str]:
     with BytesIO() as audio:
         with wave.open(audio, "wb") as wav:
             wav.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
@@ -227,10 +256,8 @@ def _transcribe_openrouter(samples: bytes) -> tuple[str, str]:
         request_body["language"] = WHISPER_LANGUAGE
 
     try:
-        with httpx.Client(
-            timeout=httpx.Timeout(65.0, connect=5.0), follow_redirects=False, trust_env=False,
-        ) as client:
-            response = client.post(
+        async with (nullcontext(client) if client is not None else _openrouter_client()) as connection:
+            response = await connection.post(
                 OPENROUTER_TRANSCRIPTIONS_URL,
                 headers={"Authorization": f"Bearer {OPENROUTER_API_KEY}"},
                 json=request_body,
@@ -250,17 +277,31 @@ def _transcribe_openrouter(samples: bytes) -> tuple[str, str]:
     return result["text"], WHISPER_LANGUAGE or "unknown"
 
 
-def _transcription_events(payload: bytes):
+def _clean_transcript(text: str) -> str:
+    return " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", " ", text).split())
+
+
+async def _transcription_events(payload: bytes, client: httpx.AsyncClient | None, show_status: bool = False):
     started = time.perf_counter()
-    samples = _decode_audio(payload)
+    if show_status:
+        yield {"type": "status", "stage": "decoding"}
+    samples = await run_in_threadpool(_decode_audio, payload)
+    if show_status:
+        yield {"type": "status", "stage": "recognizing"}
     text = ""
     language = "unknown"
-    parts = [_transcribe_openrouter(samples)] if VOICE_PROVIDER == "openrouter" else _transcribe_local(samples)
-    for part, language in parts:
-        clean = " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", " ", part).split())
-        if clean:
+    if VOICE_PROVIDER == "openrouter":
+        part, language = await _transcribe_openrouter(samples, client)
+        text = _clean_transcript(part)[:MAX_TRANSCRIPT_CHARS]
+    else:
+        parts = _transcribe_local(samples)
+        while (item := await run_in_threadpool(next, parts, None)) is not None:
+            part, language = item
+            clean = _clean_transcript(part)
+            if not clean:
+                continue
             text = f"{text} {clean}".strip()[:MAX_TRANSCRIPT_CHARS]
-            if VOICE_PROVIDER == "local":
+            if show_status:
                 yield {"type": "partial", "text": text}
             if len(text) == MAX_TRANSCRIPT_CHARS:
                 break
@@ -272,20 +313,19 @@ def _transcription_events(payload: bytes):
     yield {"type": "final", "text": text, "language": language, "duration_ms": duration_ms}
 
 
-def _transcribe(payload: bytes) -> TranscribeResponse:
-    for event in _transcription_events(payload):
+async def _transcribe(payload: bytes, client: httpx.AsyncClient | None) -> TranscribeResponse:
+    async for event in _transcription_events(payload, client):
         if event["type"] == "final":
             return TranscribeResponse.model_validate(event)
     raise RuntimeError("Missing final transcript")
 
 
-async def _stream_transcription(payload: bytes):
+async def _stream_transcription(payload: bytes, client: httpx.AsyncClient | None):
     if not _transcription_slot.acquire(blocking=False):
         yield '{"type":"error","code":503}\n'
         return
     try:
-        events = _transcription_events(payload)
-        while (event := await run_in_threadpool(next, events, None)) is not None:
+        async for event in _transcription_events(payload, client, show_status=True):
             yield json.dumps(event, ensure_ascii=False) + "\n"
     except HTTPException as exc:
         yield json.dumps({"type": "error", "code": exc.status_code}) + "\n"
@@ -300,16 +340,17 @@ async def transcribe(request: Request):
     ):
         raise HTTPException(503, "Bank recordings require local speech recognition")
     payload = await _parse_audio(request)
+    client = getattr(request.app.state, "openrouter_client", None)
     if "application/x-ndjson" in request.headers.get("accept", ""):
         return StreamingResponse(
-            _stream_transcription(payload),
+            _stream_transcription(payload, client),
             media_type="application/x-ndjson",
             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
         )
     if not _transcription_slot.acquire(blocking=False):
         raise HTTPException(503, "Speech inference is busy")
     try:
-        return await run_in_threadpool(_transcribe, payload)
+        return await _transcribe(payload, client)
     finally:
         _transcription_slot.release()
 

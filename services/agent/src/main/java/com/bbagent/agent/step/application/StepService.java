@@ -48,6 +48,10 @@ public class StepService {
                 return clarification;
             }
         }
+        StepResponse followUp = GroundedBankWorkflow.transactionPeriodFollowUp(request, decisions);
+        if (followUp != null) {
+            return decisions.validateDecision(request, followUp);
+        }
         StepResponse shared = GroundedBankWorkflow.sharedQueries(request);
         if (shared != null) {
             return decisions.validateDecision(request, shared);
@@ -60,7 +64,7 @@ public class StepService {
                     .stepId(request.getStepId())
                     .action(ActionType.CLARIFY)
                     .arguments(ClarifyArguments.builder()
-                            .question("Сумма платежа должна быть больше нуля. Укажите корректную сумму.")
+                            .question(PaymentIntake.POSITIVE_AMOUNT_QUESTION)
                             .build())
                     .evidence(List.of())
                     .build();
