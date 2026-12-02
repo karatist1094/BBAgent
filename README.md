@@ -62,6 +62,7 @@
 docker compose up -d --build --wait web coordinator_worker voice
 ```
 
+В OpenRouter overlay чат по умолчанию использует `deepseek/deepseek-v4.1-flash-1017`, распознавание речи — `openai/whisper-large-v3`. Модели задаются через `OPENROUTER_CHAT_MODEL` и `OPENROUTER_STT_MODEL`. Обе интеграции требуют маршрут с Zero Data Retention. Подробности об отправляемых данных и защищённом запуске есть в [описании архитектуры](docs/production-architecture-and-llm-security.md#data-sent-to-inference-services).
 Откройте http://127.0.0.1:8000. Конфигурация приёмки изолирует стенд и публикует только loopback-порт Web. FakeLLM входит в конфигурацию CI.
 
 [Запуск и отчёт приёмки OpenRouter](docs/openrouter-acceptance.md) · [Защита данных](docs/production-architecture-and-llm-security.md)
