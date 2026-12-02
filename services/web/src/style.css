@@ -156,7 +156,6 @@ summary {
 dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.75fr); gap: 4px 12px; margin: 12px 0; }
 dt { color: var(--on-surface-variant); }
 dd { margin: 0; font-weight: 500; font-variant-numeric: tabular-nums; }
-.total { padding-top: 8px; border-top: 1px solid var(--outline-variant); font-weight: 700; }
 .actions, .explain { margin-top: 12px; }
 .explain { align-items: flex-start; }
 .explain details { max-width: 100%; }
@@ -164,7 +163,12 @@ dd { margin: 0; font-weight: 500; font-variant-numeric: tabular-nums; }
 .explain li { padding-bottom: 8px; }
 .explain li > * { display: block; }
 .explain li time { color: var(--on-surface-variant); font-size: .875rem; }
-.choice { margin: 8px 8px 0 0; }
+.choice { margin: 8px 8px 0 0; display: inline-flex; align-items: center; gap: 6px; }
+.choice-id { font-size: .75rem; opacity: .75; }
+.source-link { min-height: auto; padding: 2px 6px; font-size: .8125rem; }
+.mx-details { margin-top: 8px; }
+.mx-details ul { margin: 4px 0 8px; padding-left: 20px; }
+.mx-details li { margin-bottom: 4px; }
 .error { color: var(--error); }
 .hint, .forecast p { color: var(--on-surface-variant); font-size: .875rem; }
 .payment label { display: grid; gap: 4px; margin-top: 12px; font-size: .875rem; font-weight: 600; }
@@ -211,6 +215,8 @@ footer > .error { margin-bottom: 8px; }
 }
 .composer textarea::placeholder { color: var(--on-surface-variant); }
 .composer button { display: grid; place-items: center; width: 48px; padding: 0; flex: none; }
+.composer .mic-button { background: transparent; color: var(--primary); --state-color: var(--primary); }
+.composer .mic-button.recording { background: var(--error); color: #fff; --state-color: #fff; }
 
 .session-screen {
   display: grid;
@@ -264,3 +270,59 @@ footer > .error { margin-bottom: 8px; }
 @media (max-height: 480px) and (max-width: 839px) {
   .layout { min-height: 480px; }
 }
+
+.document-review {
+  max-height: min(45vh, 360px);
+  overflow: auto;
+  padding: 12px 14px;
+  margin-bottom: 8px;
+  border: 1px solid var(--outline-variant);
+  border-radius: 12px;
+}
+.document-heading, .upload-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.document-heading strong { overflow-wrap: anywhere; }
+.document-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  gap: 8px;
+  margin: 8px 0;
+}
+.document-fields label { display: grid; gap: 4px; font-size: .875rem; }
+.document-fields input { min-width: 0; width: 100%; }
+.document-review pre { max-height: 150px; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
+.document-review > .plain { margin-top: 8px; }
+.upload-actions { margin-bottom: 8px; justify-content: flex-start; }
+
+.answer-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.run-status { margin-block: 4px 8px; width: fit-content; }
+.answer .listen { justify-self: start; width: fit-content; }
+.money-summary {
+  display: grid;
+  gap: 4px;
+  padding: 14px 16px;
+  margin-block: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-container);
+}
+.money-summary span { display: block; color: var(--on-surface-variant); font-size: .875rem; }
+.money-summary strong, .mx-amount {
+  display: block;
+  margin: 0;
+  font-size: clamp(1.15rem, 3.8vw, 1.65rem);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.forecast-summary { grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 12px 20px; }
+.payment[data-status="waiting_documents"] .status { background: #ffdf9e; color: #3d2c00; }
+.document-review[data-status="failed"] .status { background: var(--error-container); color: var(--error); }
+.mx-report { display: grid; gap: 6px; margin-block: 8px 12px; overflow-wrap: anywhere; }
+.mx-report :is(h3, h4, p) { margin: 0; }
+.mx-entry { display: grid; gap: 4px; padding: 10px; border: 1px solid var(--outline-variant); border-radius: 8px; }
+.voice-preview { margin-block: 4px 8px; padding-inline-start: 10px; border-inline-start: 2px solid var(--outline); }

@@ -70,11 +70,13 @@ Worker фиксирует первое решение по step_id вместе 
 | Вход координатора | Команда банку | Аргументы |
 |---|---|---|
 | list_accounts / get_balance | Balance | filters из bank_read, пустой объект для списка счетов |
-| get_transactions / find_counterparty | Transactions / FindCounterparty | filters, включая интервал для выборки или query для поиска |
+| get_transactions / find_counterparty | Transactions / FindCounterparty | filters с интервалом или query для поиска. Для чтения выбранного документа передайте его document_id как payment_id. |
 | calculate_forecast | Forecast | filters с currency и target_date или horizon_days |
 | draft | CreateDraft | arguments действия draft |
 | EditDraft / CancelDraft | EditDraft / CancelDraft | payment_id, draft_version, для изменения также changes |
 | get_payment_status или потеря ответа | PaymentStatus | payment_id исходного платежа |
+
+В списке счетов `preferred_for_debit: true` отмечает явное предпочтение тестового профиля. При нескольких счетах одной валюты используйте это предпочтение только при его однозначности. Реквизиты счёта остаются видимыми до подтверждения.
 
 Пример payload команды Balance: `{"command_id":"balance-1","owner_id":"user-1","filters":{}}`. Ответ `bank.events / BankResult` содержит command_id, operation, status и данные операции. Суммы передаются десятичными строками с валютой. При отказе банк передаёт rejection_reasons, при неполных данных — причину или missing_fields. Для платежа возвращает payment_id, draft_version и фактический статус. [Примеры BankResult и их преобразования в observations](../../agent/src/test/resources/fixtures/observations)
 

@@ -16,8 +16,8 @@ CLIENT_ID = 2000000020
 
 
 @pytest.fixture
-def client(tmp_path) -> Iterator[TestClient]:
-    store = BankStore(tmp_path / "test.sqlite3")
+def client(bank_store: BankStore) -> Iterator[TestClient]:
+    store = bank_store
 
     class FakeProfileIdentityClient:
         async def resolve_user(self, access_token: str, request_id: str) -> BankUser:
@@ -496,7 +496,7 @@ def test_otp_is_bound_to_document_version_and_expires(client: TestClient) -> Non
     store = client.app.state.bank_store
     with store._transaction() as db:
         db.execute(
-            "UPDATE otp_challenges SET expires_at=? WHERE document_id=? AND signer_id=? AND consumed_at IS NULL",
+            "UPDATE otp_challenges SET expires_at=%s WHERE document_id=%s AND signer_id=%s AND consumed_at IS NULL",
             ("2000-01-01T00:00:00+00:00", document_id, 30700047),
         )
     expired = client.post(

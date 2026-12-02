@@ -33,7 +33,7 @@
 - [Поиск правил и pgvector](services/knowledge/README.md) — участник 4
 - [Веб-приложение и API для браузера](services/web/README.md) — участник 5
 
-Координатор связывает сервисы через Apache Kafka. Координатор ставит задания в RabbitMQ. Его Python worker на Celery вызывает POST /steps у LLM-сервиса на Spring Boot и возвращает решение через Kafka. Первый профиль использует SQLite, целевой — PostgreSQL с pgvector.
+Координатор связывает сервисы через Apache Kafka. Координатор ставит задания в RabbitMQ. Его Python worker на Celery вызывает POST /steps у LLM-сервиса на Spring Boot и возвращает решение через Kafka. Web, Bank, Coordinator, Knowledge и Keycloak используют PostgreSQL в общей конфигурации. Knowledge может использовать pgvector для семантического поиска.
 
 ## Ключевые сценарии демо
 
@@ -53,6 +53,20 @@
 - Policy engine — детерминированные правила в коде, а не в промпте.
 - Результаты инструментов считаются недоверенными данными (защита от prompt injection).
 - Синтетические данные, маскирование реквизитов в логах, журнал аудита.
+
+## Запуск текстового стенда
+
+Из корня репозитория запустите `docker compose up -d --build --wait web coordinator_worker` и откройте http://127.0.0.1:8000. Compose запускает зависимые сервисы и сценарный FakeLLM. Для прогона с рабочей моделью используются параметры защищённого контура. Голосовой сервис запускается отдельно командой `docker compose up -d --build voice`.
+
+Для теста с OpenRouter задайте `OPENROUTER_API_KEY` в локальном `.env` или окружении. Для фикстур организаторов сначала требуется их разрешение на внешнюю обработку. Используйте отдельную конфигурацию Compose для обоих сервисов.
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.openrouter.yml up -d --build --wait web coordinator_worker voice
+```
+
+Чат использует `qwen/qwen3.5-9b`, распознавание речи — `openai/whisper-large-v3`. Модели задаются через `OPENROUTER_CHAT_MODEL` и `OPENROUTER_STT_MODEL`. Обе интеграции требуют маршрут с Zero Data Retention. Подробности об отправляемых данных и защищённом запуске есть в [описании архитектуры](docs/production-architecture-and-llm-security.md#data-sent-to-inference-services).
+
+[План приёмки](docs/technical-completion-and-acceptance-plan.md) · [Результаты сквозных проверок](docs/implementation-evidence-2026-12-02.md) · [Настройки рабочей модели](docs/production-architecture-and-llm-security.md)
 
 ## Документы
 

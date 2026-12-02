@@ -227,6 +227,13 @@ async def _ensure_clients(admin: KeycloakAdmin) -> None:
             )
         ],
     }
+    if keycloak_config.KC_APP_REDIRECT_URI:
+        app_client_payload.update(
+            directAccessGrantsEnabled=False,
+            redirectUris=[keycloak_config.KC_APP_REDIRECT_URI],
+            webOrigins=[],
+            attributes={"pkce.code.challenge.method": "S256"},
+        )
     if keycloak_config.KC_CLIENT_SECRET:
         app_client_payload["secret"] = keycloak_config.KC_CLIENT_SECRET
 

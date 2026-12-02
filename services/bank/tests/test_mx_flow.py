@@ -2,9 +2,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from uuid import uuid4
 
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from lxml import etree
+from psycopg import sql
 
 from mx_demo.api import create_app
 from mx_demo.domain import (
@@ -24,16 +26,24 @@ ACCOUNTANT_PASSWORD = "accountant-test-pass"
 
 
 @pytest.fixture
-def app(tmp_path):
-    return create_app(
-        tmp_path / "bank.sqlite3",
+def app(bank_test_url):
+    schema = f"mx_demo_test_{uuid4().hex}"
+    application = create_app(
+        bank_test_url,
         SCHEMAS,
         uuid4().hex.encode(),
         PASSWORD,
         ACCOUNTANT_PASSWORD,
+        db_schema=schema,
         worker_delay=0,
         start_worker=False,
     )
+    try:
+        yield application
+    finally:
+        with psycopg.connect(bank_test_url, autocommit=True) as db:
+            db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
 
 
 @pytest.fixture
@@ -220,7 +230,7 @@ def test_review_and_new_balance_check_at_abs(app, client):
     assert client.post(f"{API}/{payment_id}/review", json=evidence).status_code == 409
     with app.state.workflow.storage.transaction(write=True) as db:
         db.execute(
-            "UPDATE accounts SET reserved_minor = ? WHERE iban = ?",
+            "UPDATE accounts SET reserved_minor = %s WHERE iban = %s",
             (250_000, held["payment"]["payer"]["iban"]),
         )
     advance(app, 1)
@@ -283,7 +293,7 @@ def test_idempotent_creation_cross_tenant_and_expired_code(app, client):
     otp = issue(client, payment_id, 1)
     with app.state.workflow.storage.transaction(write=True) as db:
         db.execute(
-            "UPDATE challenges SET expires_at = 0 WHERE payment_id = ?", (payment_id,)
+            "UPDATE challenges SET expires_at = 0 WHERE payment_id = %s", (payment_id,)
         )
     assert sign(client, payment_id, 1, otp).json()["code"] == "OTP_UNAVAILABLE"
     assert payment(client, payment_id)["bookings"] == []
@@ -319,14 +329,15 @@ def test_saved_job_survives_restart_and_corrupt_message_is_rejected(app, client)
     assert sign(client, payment_id, 1, issue(client, payment_id, 1)).status_code == 200
     with app.state.workflow.storage.transaction(write=True) as db:
         db.execute(
-            "UPDATE mx_messages SET xml = ? WHERE payment_id = ? AND version = ?",
+            "UPDATE mx_messages SET xml = %s WHERE payment_id = %s AND version = %s",
             (b"<Document/>", payment_id, PAIN),
         )
     restarted = create_app(
-        app.state.workflow.storage.path,
+        app.state.workflow.storage.database_url,
         SCHEMAS,
         uuid4().hex.encode(),
         PASSWORD,
+        db_schema=app.state.workflow.storage.schema,
         worker_delay=0,
         start_worker=False,
     )
@@ -345,7 +356,7 @@ def test_invalid_amount_lookup_and_dtd_are_rejected(app, client):
     assert draft(client, recipient="missing").json()["code"] == "RECIPIENT_NOT_FOUND"
     with app.state.workflow.storage.transaction(write=True) as db:
         db.execute(
-            "UPDATE accounts SET bic = ? WHERE iban = ?",
+            "UPDATE accounts SET bic = %s WHERE iban = %s",
             ("AAAABY2X", fixture_party("b", "BBBB", 1).iban),
         )
     assert draft(client).json()["code"] == "INVALID_REQUISITES"
@@ -361,7 +372,7 @@ def test_reconciliation_flags_invalid_biss_confirmation(app, client):
     advance(app, 4)
     with app.state.workflow.storage.transaction(write=True) as db:
         db.execute(
-            "UPDATE mx_messages SET xml = ? WHERE payment_id = ? AND version = ?",
+            "UPDATE mx_messages SET xml = %s WHERE payment_id = %s AND version = %s",
             (b"<Document/>", payment_id, REPORT),
         )
     advance(app, 1)

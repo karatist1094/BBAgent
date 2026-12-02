@@ -3734,5 +3734,8 @@
       }
     ]
   },
+  "preferred_debit_accounts": {
+    "2000000020": ["BY02BPSB30121962750139330010"]
+  },
   "source": "Synthetic fixtures extracted from the provided hackathon archive. CP-DEMO and S9 records are explicitly synthetic."
 }

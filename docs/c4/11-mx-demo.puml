@@ -14,7 +14,7 @@ rectangle "Сообщения ISO 20022\nФормирование и прове�
 rectangle "Публикация банковских событий\nДоставка из локального outbox\n[Компонент]" as out #D1EBFF
 }
 actor "Бухгалтер / директор\n[Человек]" as user #DCE6F3
-database "SQLite · mx_demo\n[Хранилище]" as db #D9EFDF
+database "PostgreSQL · mx_demo\n[Хранилище]" as db #D9EFDF
 rectangle "Kafka · опционально\n[Соседний контейнер]" as kafka #E6E8EB
 rectangle "mx_projection.py\nОтдельный процесс проекции\n[Соседний контейнер]" as proj #E6E8EB
 

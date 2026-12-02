@@ -6,12 +6,13 @@ import re
 from typing import Any
 
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from mx_projection import RUN_STATE
 from mx_projection import status_update as mx_status_update
 
+from .audit import emit_audit_log, extract_rule_ids
 from .config import Settings
 from .models import OutboxEvent, PendingCommand, ProcessedEvent, RunRecord, StepRecord, utcnow
 from .observations import (
@@ -98,6 +99,331 @@ def _enqueue_outbox(
     return envelope
 
 
+def _is_textual_cancel(message: str) -> bool:
+    normalized = re.sub(r"[^\w\s-]+", "", message.lower()).strip()
+    return normalized in {
+        "отмени",
+        "отмена",
+        "отменить",
+        "отмени платёж",
+        "отмени платеж",
+        "отмени черновик",
+        "отменить платёж",
+        "отменить платеж",
+        "отменить черновик",
+        "cancel",
+        "cancel draft",
+        "cancel payment",
+    }
+
+
+def _build_trace(run: RunRecord) -> list[dict[str, Any]]:
+    trace: list[dict[str, Any]] = []
+    for item in _loads_list(run.history_json):
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role")
+        content = str(item.get("content") or "")
+        entry: dict[str, Any]
+        if role == "user":
+            entry = {"operation": "ChatSubmitted", "outcome": content[:200], "status": "COMPLETED"}
+        elif role == "step":
+            action = str(item.get("action") or "step")
+            args = item.get("arguments")
+            if action == "bank_read" and isinstance(args, dict) and args.get("operation"):
+                op = f"bank_read:{args['operation']}"
+            else:
+                op = action
+            entry = {"operation": op, "outcome": content, "status": "COMPLETED"}
+        elif role == "assistant":
+            entry = {"operation": "Assistant", "outcome": content[:200], "status": "COMPLETED"}
+        else:
+            continue
+        if item.get("step_id"):
+            entry["step_id"] = str(item["step_id"])
+        trace.append(entry)
+    return trace
+
+
+def _build_choices(run: RunRecord, arguments: dict[str, Any]) -> list[dict[str, Any]]:
+    options = arguments.get("options") or []
+    candidate_ids = arguments.get("candidate_ids") or []
+    cand_map: dict[str, dict[str, Any]] = {}
+    acc_map: dict[str, dict[str, Any]] = {}
+    transaction_map: dict[str, dict[str, Any]] = {}
+    for obs in _loads_list(run.observations_json):
+        if not isinstance(obs, dict):
+            continue
+        if obs.get("kind") == "counterparty_candidates":
+            for cand in obs.get("candidates") or []:
+                if isinstance(cand, dict):
+                    candidate_id = cand.get("id") or cand.get("counterparty_id")
+                    if candidate_id:
+                        cand_map[str(candidate_id)] = cand
+        elif obs.get("kind") == "accounts":
+            for acc in obs.get("accounts") or []:
+                if isinstance(acc, dict) and acc.get("account_id"):
+                    acc_map[str(acc["account_id"])] = acc
+        elif obs.get("kind") == "transactions":
+            for transaction in obs.get("transactions") or []:
+                if isinstance(transaction, dict) and transaction.get("document_id"):
+                    transaction_map[str(transaction["document_id"])] = transaction
+
+    choices: list[dict[str, Any]] = []
+    if candidate_ids and all(str(candidate_id) in transaction_map for candidate_id in candidate_ids):
+        options = []
+    if isinstance(options, list) and options:
+        for idx, opt in enumerate(options):
+            if isinstance(opt, dict):
+                label = str(opt.get("label") or opt.get("name") or opt.get("id") or "").strip()
+                msg = str(opt.get("message") or label).strip()
+                opt_id = str(opt.get("id") or (candidate_ids[idx] if idx < len(candidate_ids) else label))
+            else:
+                label = str(opt).strip()
+                msg = label
+                opt_id = str(candidate_ids[idx]) if idx < len(candidate_ids) else label
+            if label:
+                choices.append({"id": opt_id, "label": label, "message": msg})
+        return choices
+
+    if isinstance(candidate_ids, list):
+        for cid in candidate_ids:
+            cid_str = str(cid).strip()
+            if not cid_str:
+                continue
+            if cid_str in cand_map:
+                name = str(cand_map[cid_str].get("name") or cid_str)
+                choices.append({"id": cid_str, "label": name, "message": name})
+            elif cid_str in transaction_map:
+                tx = transaction_map[cid_str]
+                label = " · ".join(str(value) for value in (
+                    tx.get("counterparty_name"), tx.get("date"), tx.get("amount"), tx.get("currency")
+                ) if value)
+                choices.append({"id": cid_str, "label": label or cid_str, "message": f"Повтори документ {cid_str}"})
+            elif cid_str in acc_map:
+                acc = acc_map[cid_str]
+                label = f"{cid_str} ({acc.get('currency', '')})".strip()
+                choices.append({"id": cid_str, "label": label, "message": cid_str})
+            else:
+                choices.append({"id": cid_str, "label": cid_str, "message": cid_str})
+    return choices
+
+
+def _tx_to_source(tx: dict[str, Any], step_id: str) -> dict[str, Any] | None:
+    tx_id = tx.get("document_id") or tx.get("transaction_id") or tx.get("id")
+    if not tx_id:
+        return None
+    entry: dict[str, Any] = {
+        "id": str(tx_id),
+        "type": "transaction",
+        "label": f"Документ №{tx_id}",
+        "step_id": step_id,
+        "operation": "Transactions",
+    }
+    for src_key, dst_key in (
+        ("date", "date"),
+        ("document_date", "date"),
+        ("amount", "amount"),
+        ("currency", "currency"),
+        ("counterparty_name", "recipient"),
+        ("recipient", "recipient"),
+        ("purpose", "purpose"),
+    ):
+        if tx.get(src_key) is not None and dst_key not in entry:
+            entry[dst_key] = str(tx[src_key])
+    if "recipient" not in entry and tx.get("counterparty_id"):
+        entry["recipient"] = str(tx["counterparty_id"])
+    return entry
+
+
+def _build_sources(
+    run: RunRecord,
+    source_ids: list[str],
+    evidence_ids: list[str],
+    step_id: str,
+) -> list[dict[str, Any]]:
+    observations = _loads_list(run.observations_json)
+    obs_by_id = {
+        str(obs["id"]): obs
+        for obs in observations
+        if isinstance(obs, dict) and obs.get("id")
+    }
+    ordered_refs = list(source_ids) + [eid for eid in evidence_ids if eid not in source_ids]
+    sources: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    def _add(item: dict[str, Any] | None) -> None:
+        if item and item.get("id") and item["id"] not in seen_ids:
+            seen_ids.add(item["id"])
+            sources.append(item)
+
+    for ref in ordered_refs:
+        ref_str = str(ref).strip()
+        if not ref_str:
+            continue
+        obs = obs_by_id.get(ref_str)
+        if obs is not None:
+            kind = obs.get("kind")
+            if kind == "transactions":
+                for tx in (obs.get("transactions") or [])[:5]:
+                    if isinstance(tx, dict):
+                        _add(_tx_to_source(tx, step_id))
+            elif kind == "payment_document" and isinstance(obs.get("document"), dict):
+                doc = obs["document"]
+                item = _tx_to_source(doc, step_id)
+                if item:
+                    item["type"] = "document"
+                    _add(item)
+            elif kind == "balance" and isinstance(obs.get("balance"), dict):
+                bal = obs["balance"]
+                _add(
+                    {
+                        "id": str(bal.get("account_id") or ref_str),
+                        "type": "balance",
+                        "label": f"Баланс {bal.get('account_id', '')}".strip(),
+                        "amount": str(bal.get("balance", "")),
+                        "currency": str(bal.get("currency", "BYN")),
+                        **({"date": str(bal["as_of"])} if bal.get("as_of") else {}),
+                        "step_id": step_id,
+                        "operation": "Balance",
+                    }
+                )
+            elif kind == "accounts":
+                for acc in (obs.get("accounts") or [])[:5]:
+                    if isinstance(acc, dict) and acc.get("account_id"):
+                        _add(
+                            {
+                                "id": str(acc["account_id"]),
+                                "type": "account",
+                                "label": f"Счёт {acc['account_id']}",
+                                "amount": str(acc.get("available") or acc.get("balance", "")),
+                                "currency": str(acc.get("currency", "BYN")),
+                                "step_id": step_id,
+                                "operation": "Balance",
+                            }
+                        )
+            elif kind == "forecast" and isinstance(obs.get("forecast"), dict):
+                fc = obs["forecast"]
+                _add(
+                    {
+                        "id": ref_str,
+                        "type": "forecast",
+                        "label": "Прогноз остатка",
+                        "amount": str(fc.get("projected_balance", "")),
+                        "currency": str(fc.get("currency", "BYN")),
+                        **({"date": str(fc.get("target_date") or fc.get("balance_as_of"))} if (fc.get("target_date") or fc.get("balance_as_of")) else {}),
+                        "step_id": step_id,
+                        "operation": "Forecast",
+                    }
+                )
+            elif kind == "rules_found":
+                for rule in obs.get("rules") or []:
+                    if isinstance(rule, dict) and rule.get("rule_id"):
+                        _add(
+                            {
+                                "id": str(rule["rule_id"]),
+                                "type": "rule",
+                                "label": str(rule.get("title") or rule["rule_id"]),
+                                "purpose": str(rule.get("excerpt") or ""),
+                                "step_id": step_id,
+                                "operation": "SearchRules",
+                            }
+                        )
+            elif kind == "payment_status":
+                _add(
+                    {
+                        "id": str(obs.get("document_id") or obs.get("payment_id") or ref_str),
+                        "type": "payment_status",
+                        "label": str(obs.get("display_status") or obs.get("status") or ""),
+                        **({"amount": str(obs["amount"])} if obs.get("amount") is not None else {}),
+                        **({"currency": str(obs["currency"])} if obs.get("currency") is not None else {}),
+                        **({"date": str(obs["document_date"])} if obs.get("document_date") is not None else {}),
+                        "step_id": step_id,
+                        "operation": "PaymentStatus",
+                    }
+                )
+            else:
+                _add({"id": ref_str, "type": str(kind or "observation"), "step_id": step_id})
+            continue
+
+        matched = False
+        for item_obs in observations:
+            if not isinstance(item_obs, dict):
+                continue
+            for tx in item_obs.get("transactions") or []:
+                if isinstance(tx, dict) and ref_str in (
+                    str(tx.get("document_id") or ""),
+                    str(tx.get("transaction_id") or ""),
+                    str(tx.get("id") or ""),
+                ):
+                    _add(_tx_to_source(tx, step_id))
+                    matched = True
+            doc = item_obs.get("document")
+            if isinstance(doc, dict) and ref_str in (str(doc.get("document_id") or ""), str(doc.get("id") or "")):
+                doc_src = _tx_to_source(doc, step_id)
+                if doc_src:
+                    doc_src["type"] = "document"
+                    _add(doc_src)
+                    matched = True
+            for rule in item_obs.get("rules") or []:
+                if isinstance(rule, dict) and str(rule.get("rule_id") or "") == ref_str:
+                    _add(
+                        {
+                            "id": ref_str,
+                            "type": "rule",
+                            "label": str(rule.get("title") or ref_str),
+                            "purpose": str(rule.get("excerpt") or ""),
+                            "step_id": step_id,
+                            "operation": "SearchRules",
+                        }
+                    )
+                    matched = True
+        if not matched:
+            _add({"id": ref_str, "type": "reference", "label": ref_str, "step_id": step_id})
+    return sources
+
+
+def _build_forecast(
+    run: RunRecord,
+    arguments: dict[str, Any],
+    sources: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    for obs in reversed(_loads_list(run.observations_json)):
+        if not isinstance(obs, dict):
+            continue
+        if obs.get("kind") == "forecast" and isinstance(obs.get("forecast"), dict):
+            fc = obs["forecast"]
+            target_date = fc.get("target_date")
+            horizon_days = fc.get("horizon_days")
+            horizon = (
+                f"До {target_date}"
+                if target_date
+                else (f"{horizon_days} дн." if horizon_days else "Прогноз")
+            )
+            result: dict[str, Any] = {
+                "currency": str(fc.get("currency", "BYN")),
+                "balance": str(fc.get("starting_balance", "0.00")),
+                "incoming": str(fc.get("expected_inflows", "0.00")),
+                "outgoing": str(fc.get("expected_outflows", "0.00")),
+                "expected": str(fc.get("projected_balance", "0.00")),
+                "horizon": horizon,
+                "assumptions": list(fc.get("assumptions") or arguments.get("assumptions") or []),
+                "gaps": list(fc.get("data_gaps") or []),
+            }
+            if fc.get("balance_as_of"):
+                result["balance_date"] = str(fc["balance_as_of"])
+            if target_date:
+                result["target_date"] = str(target_date)
+            if fc.get("shortfall_amount") is not None:
+                result["shortfall_amount"] = str(fc["shortfall_amount"])
+            if fc.get("status"):
+                result["status"] = str(fc["status"])
+            if sources:
+                result["sources"] = [s["id"] for s in sources if s.get("id")]
+            return result
+    return None
+
+
 def _emit_run_updated(
     session: Session,
     run: RunRecord,
@@ -110,6 +436,12 @@ def _emit_run_updated(
     rejection: str | None = None,
     bank_result: dict[str, Any] | None = None,
     payment_status: dict[str, Any] | None = None,
+    choices: list[dict[str, Any]] | None = None,
+    sources: list[dict[str, Any]] | None = None,
+    forecast: dict[str, Any] | None = None,
+    trace: list[dict[str, Any]] | None = None,
+    next_step: str | None = None,
+    activity: str | None = None,
 ) -> None:
     run.version += 1
     payload: dict[str, Any] = {
@@ -126,6 +458,19 @@ def _emit_run_updated(
         payload["bank_result"] = bank_result
     if payment_status is not None:
         payload["payment_status"] = payment_status
+    if choices:
+        payload["choices"] = choices
+    if sources:
+        payload["sources"] = sources
+    if forecast is not None:
+        payload["forecast"] = forecast
+    effective_trace = _build_trace(run) if trace is None else trace
+    if effective_trace:
+        payload["trace"] = effective_trace
+    if next_step:
+        payload["next_step"] = next_step
+    if activity:
+        payload["activity"] = activity
 
     _enqueue_outbox(
         session,
@@ -143,6 +488,52 @@ def _allowed_actions(settings: Settings) -> list[str]:
     if settings.allow_cancel_draft_action:
         actions.append("cancel_draft")
     return actions
+
+
+def _trim_context_to_budget(
+    message: str,
+    history: list[dict[str, Any]],
+    observations: list[dict[str, Any]],
+    max_chars: int,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Deterministically trim/summarize oldest history and observations to fit max_chars."""
+    hist = [dict(item) for item in history]
+    obs = list(observations)
+
+    def _size() -> int:
+        return len(_dumps({"message": message, "history": hist, "observations": obs}))
+
+    if _size() <= max_chars:
+        return hist, obs
+
+    dropped = 0
+    while len(hist) > 1 and _size() > max_chars:
+        hist.pop(0)
+        dropped += 1
+    if dropped > 0:
+        summary = {
+            "role": "step",
+            "content": f"[Сводка: пропущено {dropped} ранних шагов из-за лимита контекста]",
+        }
+        candidate = [summary, *hist]
+        if len(_dumps({"message": message, "history": candidate, "observations": obs})) <= max_chars:
+            hist = candidate
+
+    while len(obs) > 1 and _size() > max_chars:
+        obs.pop(0)
+
+    if _size() > max_chars:
+        for item in hist:
+            if isinstance(item, dict) and isinstance(item.get("content"), str) and len(item["content"]) > 200:
+                item["content"] = item["content"][:200] + "…"
+            if _size() <= max_chars:
+                break
+    while hist and _size() > max_chars:
+        hist.pop(0)
+    while obs and _size() > max_chars:
+        obs.pop(0)
+
+    return hist, obs
 
 
 def _enqueue_next_step(
@@ -166,26 +557,47 @@ def _enqueue_next_step(
         )
         return None
 
-    run.step_count += 1
-    step_id = _make_step_id(run.run_id, run.step_count)
-    history = _loads_list(run.history_json)[-50:]
-    observations = _loads_list(run.observations_json)[-20:]
+    step_number = run.step_count + 1
+    step_id = _make_step_id(run.run_id, step_number)
+    used = session.scalar(select(func.coalesce(func.sum(func.length(StepRecord.request_json)), 0))
+                          .where(StepRecord.run_id == run.run_id))
+    remaining = settings.max_run_prompt_chars - used
+    action_names = _allowed_actions(settings)
+    request_metadata = {
+        "schema_version": 1, "run_id": run.run_id, "step_id": step_id, "trace_id": trace_id,
+        "allowed_actions": action_names,
+    }
+    raw_history = _loads_list(run.history_json)[-50:]
+    raw_observations = _loads_list(run.observations_json)[-20:]
+    history, observations = _trim_context_to_budget(
+        run.active_message,
+        raw_history,
+        raw_observations,
+        remaining - len(_dumps(request_metadata)),
+    )
 
     request_obj = StepRequest.model_validate(
         scrub_secrets(
             {
-                "schema_version": 1,
-                "run_id": run.run_id,
-                "step_id": step_id,
-                "trace_id": trace_id,
+                **request_metadata,
                 "message": run.active_message,
                 "history": history,
                 "observations": observations,
-                "allowed_actions": _allowed_actions(settings),
             }
         )
     )
 
+    request_json = _dumps(request_obj.model_dump(exclude_none=True))
+    if len(request_json) > remaining:
+        run.state = "FAILED"
+        run.current_step_id = None
+        _emit_run_updated(
+            session, run, settings=settings, trace_id=trace_id, causation_id=causation_id,
+            rejection="Достигнут лимит контекста. Начните новый запрос.",
+        )
+        return None
+
+    run.step_count = step_number
     session.add(
         StepRecord(
             step_id=step_id,
@@ -193,11 +605,15 @@ def _enqueue_next_step(
             step_number=run.step_count,
             trace_id=trace_id,
             status="PENDING",
-            request_json=_dumps(request_obj.model_dump(exclude_none=True)),
+            request_json=request_json,
             celery_dispatched=False,
         )
     )
     run.current_step_id = step_id
+    _emit_run_updated(
+        session, run, settings=settings, trace_id=trace_id, causation_id=causation_id,
+        activity="assistant",
+    )
     return step_id
 
 
@@ -238,6 +654,48 @@ def _normalize_inbound_event(topic: str, raw_event: dict[str, Any], settings: Se
     return raw_event
 
 
+def _issue_cancel_draft(
+    session: Session,
+    run: RunRecord,
+    *,
+    settings: Settings,
+    trace_id: str,
+    causation_id: str,
+    command_id: str,
+    payment_id: str,
+    draft_version: int,
+    step_id: str | None = None,
+) -> None:
+    """Revoke any pending OTP/approval and dispatch CancelDraft to Bank once."""
+    run.payment_approved_json = None
+    if session.get(PendingCommand, command_id) is not None:
+        return
+    session.add(
+        PendingCommand(
+            command_id=command_id,
+            run_id=run.run_id,
+            step_id=step_id,
+            target_topic=settings.bank_commands_topic,
+            command_type="CancelDraft",
+            status="PENDING",
+        )
+    )
+    _enqueue_outbox(
+        session,
+        topic=settings.bank_commands_topic,
+        event_type="CancelDraft",
+        run_id=run.run_id,
+        trace_id=trace_id,
+        causation_id=causation_id,
+        payload={
+            "command_id": command_id,
+            "owner_id": run.owner_id,
+            "payment_id": payment_id,
+            "draft_version": draft_version,
+        },
+    )
+
+
 def _handle_chat_submitted(
     session: Session, envelope: KafkaEnvelope, settings: Settings
 ) -> None:
@@ -252,16 +710,21 @@ def _handle_chat_submitted(
     if not message or not owner_id:
         raise ValueError("ChatSubmitted missing message or owner_id")
 
+    is_cancel = _is_textual_cancel(message)
+    continuation_id = payload.get("continuation_id")
+    prev_run: RunRecord | None = None
+    if isinstance(continuation_id, str) and continuation_id.strip():
+        candidate_prev = session.get(RunRecord, continuation_id.strip())
+        if candidate_prev is not None and candidate_prev.owner_id == owner_id:
+            prev_run = candidate_prev
+
     run = session.get(RunRecord, envelope.run_id)
     if run is None:
         initial_history: list[dict[str, Any]] = []
         initial_observations: list[dict[str, Any]] = []
-        continuation_id = payload.get("continuation_id")
-        if isinstance(continuation_id, str) and continuation_id.strip():
-            prev = session.get(RunRecord, continuation_id.strip())
-            if prev is not None and prev.owner_id == owner_id:
-                initial_history = _loads_list(prev.history_json)[-49:]
-                initial_observations = _loads_list(prev.observations_json)[-20:]
+        if prev_run is not None:
+            initial_history = _loads_list(prev_run.history_json)[-49:]
+            initial_observations = _loads_list(prev_run.observations_json)[-20:]
 
         run = RunRecord(
             run_id=envelope.run_id,
@@ -271,14 +734,109 @@ def _handle_chat_submitted(
             version=0,
             step_count=0,
             active_message=message,
+            payment_id=prev_run.payment_id if (is_cancel and prev_run is not None) else None,
+            draft_version=prev_run.draft_version if (is_cancel and prev_run is not None) else 0,
             history_json=_dumps(initial_history),
             observations_json=_dumps(initial_observations),
         )
         session.add(run)
         session.flush()
+
+        if is_cancel and prev_run is not None:
+            _append_history(run, {"role": "user", "content": message})
+            already_cancelled = prev_run.state == "CANCELLED"
+            if not already_cancelled and prev_run.payment_id:
+                cancelled_peer = session.execute(
+                    select(RunRecord).where(
+                        RunRecord.owner_id == owner_id,
+                        RunRecord.payment_id == prev_run.payment_id,
+                        RunRecord.state == "CANCELLED",
+                    )
+                ).scalars().first()
+                already_cancelled = cancelled_peer is not None
+            if already_cancelled or prev_run.state in ("COMPLETED", "FAILED"):
+                target_state = "CANCELLED" if already_cancelled else prev_run.state
+                run.state = target_state
+                msg = (
+                    "Черновик уже отменён"
+                    if target_state == "CANCELLED"
+                    else "Платёж уже в финальном статусе, отмена не требуется"
+                )
+                _emit_run_updated(
+                    session,
+                    run,
+                    settings=settings,
+                    trace_id=envelope.trace_id,
+                    causation_id=envelope.event_id,
+                    message=msg,
+                )
+                return
+            if prev_run.payment_id:
+                prev_run.payment_approved_json = None
+                cmd_id = f"cmd-cancel-{envelope.event_id}"
+                _issue_cancel_draft(
+                    session,
+                    run,
+                    settings=settings,
+                    trace_id=envelope.trace_id,
+                    causation_id=envelope.event_id,
+                    command_id=cmd_id,
+                    payment_id=prev_run.payment_id,
+                    draft_version=prev_run.draft_version or 1,
+                )
+                _emit_run_updated(
+                    session,
+                    run,
+                    settings=settings,
+                    trace_id=envelope.trace_id,
+                    causation_id=envelope.event_id,
+                    message="Отменяем черновик платежа",
+                )
+                return
     else:
         if run.owner_id != owner_id:
             raise ValueError("Run owner mismatch")
+        if is_cancel:
+            _append_history(run, {"role": "user", "content": message})
+            if run.state in ("CANCELLED", "COMPLETED", "FAILED"):
+                msg = (
+                    "Черновик уже отменён"
+                    if run.state == "CANCELLED"
+                    else "Платёж уже в финальном статусе, отмена не требуется"
+                )
+                _emit_run_updated(
+                    session,
+                    run,
+                    settings=settings,
+                    trace_id=envelope.trace_id,
+                    causation_id=envelope.event_id,
+                    message=msg,
+                )
+                return
+            if run.payment_id and run.state in ("WAITING_CONFIRMATION", "RUNNING"):
+                run.state = "RUNNING"
+                run.trace_id = envelope.trace_id
+                run.active_message = message
+                cmd_id = f"cmd-cancel-{envelope.event_id}"
+                _issue_cancel_draft(
+                    session,
+                    run,
+                    settings=settings,
+                    trace_id=envelope.trace_id,
+                    causation_id=envelope.event_id,
+                    command_id=cmd_id,
+                    payment_id=run.payment_id,
+                    draft_version=run.draft_version or 1,
+                )
+                _emit_run_updated(
+                    session,
+                    run,
+                    settings=settings,
+                    trace_id=envelope.trace_id,
+                    causation_id=envelope.event_id,
+                    message="Отменяем черновик платежа",
+                )
+                return
         if run.state != "WAITING_CLARIFICATION":
             logger.info("Ignoring duplicate ChatSubmitted for run_id=%s state=%s", run.run_id, run.state)
             return
@@ -293,22 +851,13 @@ def _handle_chat_submitted(
             "content": message,
         },
     )
-    step_id = _enqueue_next_step(
+    _enqueue_next_step(
         session,
         run,
         settings=settings,
         trace_id=envelope.trace_id,
         causation_id=envelope.event_id,
     )
-    if step_id is not None:
-        _emit_run_updated(
-            session,
-            run,
-            settings=settings,
-            trace_id=envelope.trace_id,
-            causation_id=envelope.event_id,
-            message="Запрос принят в обработку",
-        )
 
 
 def _handle_payment_approved(
@@ -410,7 +959,20 @@ def _handle_cancel_draft(
 ) -> None:
     payload = envelope.payload
     run = session.get(RunRecord, envelope.run_id)
-    if run is None or run.state not in ("WAITING_CONFIRMATION", "RUNNING"):
+    if run is None:
+        return
+    if run.state in ("CANCELLED", "COMPLETED", "FAILED"):
+        msg = "Черновик уже отменён" if run.state == "CANCELLED" else "Платёж уже в финальном статусе"
+        _emit_run_updated(
+            session,
+            run,
+            settings=settings,
+            trace_id=envelope.trace_id,
+            causation_id=envelope.event_id,
+            message=msg,
+        )
+        return
+    if run.state not in ("WAITING_CONFIRMATION", "RUNNING"):
         return
     payment_id = payload.get("payment_id")
     draft_version = payload.get("draft_version")
@@ -418,32 +980,15 @@ def _handle_cancel_draft(
         return
 
     command_id = str(payload["command_id"])
-    if session.get(PendingCommand, command_id) is not None:
-        return
-
-    session.add(
-        PendingCommand(
-            command_id=command_id,
-            run_id=run.run_id,
-            step_id=None,
-            target_topic=settings.bank_commands_topic,
-            command_type="CancelDraft",
-            status="PENDING",
-        )
-    )
-    _enqueue_outbox(
+    _issue_cancel_draft(
         session,
-        topic=settings.bank_commands_topic,
-        event_type="CancelDraft",
-        run_id=run.run_id,
+        run,
+        settings=settings,
         trace_id=envelope.trace_id,
         causation_id=envelope.event_id,
-        payload={
-            "command_id": command_id,
-            "owner_id": run.owner_id,
-            "payment_id": payment_id,
-            "draft_version": draft_version,
-        },
+        command_id=command_id,
+        payment_id=str(payment_id),
+        draft_version=int(draft_version),
     )
 
 
@@ -570,6 +1115,10 @@ def _handle_agent_decision(
             causation_id=envelope.event_id,
             payload=cmd_payload,
         )
+        _emit_run_updated(
+            session, run, settings=settings, trace_id=envelope.trace_id, causation_id=envelope.event_id,
+            activity="bank",
+        )
         return
 
     if action == "search_rules":
@@ -598,11 +1147,17 @@ def _handle_agent_decision(
             causation_id=envelope.event_id,
             payload=cmd_payload,
         )
+        _emit_run_updated(
+            session, run, settings=settings, trace_id=envelope.trace_id, causation_id=envelope.event_id,
+            activity="rules",
+        )
         return
 
     if action == "draft":
         command_id = f"cmd-{step_id}"
         draft_args = {k: v for k, v in arguments.items() if v is not None}
+        if "reserve_amount" in draft_args:
+            draft_args.setdefault("min_balance", draft_args.pop("reserve_amount"))
         session.add(
             PendingCommand(
                 command_id=command_id,
@@ -626,39 +1181,31 @@ def _handle_agent_decision(
                 "arguments": draft_args,
             },
         )
+        _emit_run_updated(
+            session, run, settings=settings, trace_id=envelope.trace_id, causation_id=envelope.event_id,
+            activity="draft",
+        )
         return
 
     if action == "cancel_draft":
         command_id = f"cmd-{step_id}"
         draft_id = str(arguments["draft_id"])
-        session.add(
-            PendingCommand(
-                command_id=command_id,
-                run_id=run.run_id,
-                step_id=step_id,
-                target_topic=settings.bank_commands_topic,
-                command_type="CancelDraft",
-                status="PENDING",
-            )
-        )
-        _enqueue_outbox(
+        _issue_cancel_draft(
             session,
-            topic=settings.bank_commands_topic,
-            event_type="CancelDraft",
-            run_id=run.run_id,
+            run,
+            settings=settings,
             trace_id=envelope.trace_id,
             causation_id=envelope.event_id,
-            payload={
-                "command_id": command_id,
-                "owner_id": run.owner_id,
-                "payment_id": draft_id,
-                "draft_version": run.draft_version or 1,
-            },
+            command_id=command_id,
+            payment_id=draft_id,
+            draft_version=run.draft_version or 1,
+            step_id=step_id,
         )
         return
 
     if action == "clarify":
         question = str(arguments["question"])
+        choices = _build_choices(run, arguments)
         run.state = "WAITING_CLARIFICATION"
         _append_history(
             run,
@@ -675,6 +1222,7 @@ def _handle_agent_decision(
             trace_id=envelope.trace_id,
             causation_id=envelope.event_id,
             message=question,
+            choices=choices or None,
         )
         return
 
@@ -689,6 +1237,14 @@ def _handle_agent_decision(
                 "step_id": step_id,
             },
         )
+        sources = _build_sources(
+            run,
+            [str(s) for s in (arguments.get("sources") or [])],
+            [str(e) for e in evidence],
+            step_id,
+        )
+        forecast = _build_forecast(run, arguments, sources)
+        next_step = str(arguments["next_step"]).strip() if arguments.get("next_step") else None
         balance_result: dict[str, Any] | None = None
         for obs in reversed(_loads_list(run.observations_json)):
             if not isinstance(obs, dict):
@@ -722,6 +1278,9 @@ def _handle_agent_decision(
             causation_id=envelope.event_id,
             message=text,
             bank_result=balance_result,
+            sources=sources or None,
+            forecast=forecast,
+            next_step=next_step,
         )
 
 
@@ -742,13 +1301,19 @@ def _handle_agent_failed(
 
     run.state = "FAILED"
     run.current_step_id = None
+    next_step = str(payload.get("next_step") or "").strip() or (
+        "Повторите запрос через несколько секунд или проверьте статус сервиса."
+        if payload.get("retryable")
+        else "Уточните параметры запроса и попробуйте снова."
+    )
     _emit_run_updated(
         session,
         run,
         settings=settings,
         trace_id=envelope.trace_id,
         causation_id=envelope.event_id,
-        rejection=f"Не удалось выполнить шаг агента ({code}). Повторите запрос позже.",
+        rejection=f"Не удалось выполнить шаг агента ({code}, trace_id={envelope.trace_id}). {next_step}",
+        next_step=next_step,
     )
 
 
@@ -884,6 +1449,13 @@ def _handle_bank_result(
 
         obs_id = _make_obs_id(run, command_id, _loads_list(run.observations_json))
         _append_observation(run, bank_result_to_observation(payload, obs_id))
+        source_id = (fallback_args or {}).get("source_document_id")
+        document_refs = [
+            str(observation["id"])
+            for observation in _loads_list(run.observations_json)
+            if isinstance(observation.get("document"), dict)
+            and observation["document"].get("document_id") == source_id
+        ] if source_id else []
         _emit_run_updated(
             session,
             run,
@@ -892,15 +1464,31 @@ def _handle_bank_result(
             causation_id=envelope.event_id,
             message="Черновик платежа подготовлен",
             card=card,
+            sources=_build_sources(run, [], document_refs, pending_cmd.step_id or "") or None,
             bank_result=scrub_secrets(payload),
         )
         return
 
-    if operation == "CancelDraft" and status_str not in ("REJECTED", "ERROR", "FAILED"):
+    if operation == "CancelDraft" and status_str not in ("REJECTED", "ERROR", "FAILED", "UNAVAILABLE"):
         obs_id = _make_obs_id(run, command_id, _loads_list(run.observations_json))
         _append_observation(run, bank_result_to_observation(payload, obs_id))
+        run.payment_approved_json = None
         run.state = "CANCELLED"
         run.current_step_id = None
+        cancelled_payment_id = payload.get("payment_id") or run.payment_id
+        if cancelled_payment_id:
+            peer_runs = session.execute(
+                select(RunRecord).where(
+                    RunRecord.owner_id == run.owner_id,
+                    RunRecord.payment_id == str(cancelled_payment_id),
+                    RunRecord.run_id != run.run_id,
+                )
+            ).scalars().all()
+            for peer in peer_runs:
+                if peer.state in ("WAITING_CONFIRMATION", "RUNNING"):
+                    peer.state = "CANCELLED"
+                    peer.payment_approved_json = None
+                    peer.current_step_id = None
         _emit_run_updated(
             session,
             run,
@@ -913,6 +1501,32 @@ def _handle_bank_result(
 
     obs_id = _make_obs_id(run, command_id, _loads_list(run.observations_json))
     observation = bank_result_to_observation(payload, obs_id)
+
+    if status_str in ("ERROR", "FAILED", "UNAVAILABLE") and not payload.get("missing_fields"):
+        reason = str(payload.get("reason") or "Банк временно недоступен").strip()
+        next_step = str(payload.get("next_step") or "").strip() or (
+            "Повторите запрос позже или проверьте операцию по выписке."
+        )
+        _append_observation(run, {
+            **observation, "bank_operation": operation, "status": status_str,
+            "reason": reason, "next_step": next_step,
+        })
+        run.state = "FAILED"
+        run.current_step_id = None
+        existing_card = json.loads(run.payment_card_json) if run.payment_card_json else None
+        _emit_run_updated(
+            session,
+            run,
+            settings=settings,
+            trace_id=envelope.trace_id,
+            causation_id=envelope.event_id,
+            card=existing_card,
+            rejection=f"{reason} (trace_id={envelope.trace_id}). {next_step}",
+            next_step=next_step,
+            bank_result=scrub_secrets(payload),
+        )
+        return
+
     _append_observation(run, observation)
 
     if pending_cmd.step_id is None:
@@ -1032,12 +1646,43 @@ def process_incoming_event(
         if topic == settings.ui_commands_topic:
             if envelope.type == "ChatSubmitted":
                 _handle_chat_submitted(session, envelope, settings)
+                emit_audit_log(
+                    session=session,
+                    run_id=envelope.run_id,
+                    actor=str(envelope.payload.get("owner_id") or "user"),
+                    action="ChatSubmitted",
+                    trace_id=envelope.trace_id,
+                )
             elif envelope.type == "PaymentApproved":
                 _handle_payment_approved(session, envelope, settings)
+                emit_audit_log(
+                    session=session,
+                    run_id=envelope.run_id,
+                    actor="user",
+                    action="PaymentApproved",
+                    trace_id=envelope.trace_id,
+                    details={"payment_id": envelope.payload.get("payment_id")},
+                )
             elif envelope.type in ("EditDraft", "PaymentEdited"):
                 _handle_edit_draft(session, envelope, settings)
+                emit_audit_log(
+                    session=session,
+                    run_id=envelope.run_id,
+                    actor="user",
+                    action="EditDraft",
+                    trace_id=envelope.trace_id,
+                    details={"payment_id": envelope.payload.get("payment_id")},
+                )
             elif envelope.type in ("CancelDraft", "PaymentCancelled"):
                 _handle_cancel_draft(session, envelope, settings)
+                emit_audit_log(
+                    session=session,
+                    run_id=envelope.run_id,
+                    actor="user",
+                    action="CancelDraft",
+                    trace_id=envelope.trace_id,
+                    details={"payment_id": envelope.payload.get("payment_id")},
+                )
             elif envelope.type == "PaymentStatusRequested":
                 _handle_payment_status_requested(session, envelope, settings)
             else:
@@ -1045,18 +1690,50 @@ def process_incoming_event(
         elif topic == settings.agent_events_topic:
             if envelope.type == "AgentDecision":
                 _handle_agent_decision(session, envelope, settings)
+                emit_audit_log(
+                    session=session,
+                    run_id=envelope.run_id,
+                    actor="agent",
+                    action=f"AgentDecision:{envelope.payload.get('action', '')}",
+                    trace_id=envelope.trace_id,
+                )
             elif envelope.type == "AgentFailed":
                 _handle_agent_failed(session, envelope, settings)
+                emit_audit_log(
+                    session=session,
+                    run_id=envelope.run_id,
+                    actor="agent",
+                    action="AgentFailed",
+                    trace_id=envelope.trace_id,
+                    details={"code": envelope.payload.get("code")},
+                )
             else:
                 logger.warning("Unknown agent.events type=%s", envelope.type)
         elif topic == settings.bank_events_topic:
             if envelope.type == "BankResult":
                 _handle_bank_result(session, envelope, settings)
+                emit_audit_log(
+                    session=session,
+                    run_id=envelope.run_id,
+                    actor="bank",
+                    action=f"BankResult:{envelope.payload.get('operation', '')}",
+                    trace_id=envelope.trace_id,
+                    rule_ids=extract_rule_ids(envelope.payload),
+                    details={"status": envelope.payload.get("status")},
+                )
             else:
                 logger.warning("Unknown bank.events type=%s", envelope.type)
         elif topic == settings.knowledge_events_topic:
             if envelope.type == "RulesFound":
                 _handle_rules_found(session, envelope, settings)
+                emit_audit_log(
+                    session=session,
+                    run_id=envelope.run_id,
+                    actor="knowledge",
+                    action="RulesFound",
+                    trace_id=envelope.trace_id,
+                    rule_ids=extract_rule_ids(envelope.payload),
+                )
             else:
                 logger.warning("Unknown knowledge.events type=%s", envelope.type)
         else:

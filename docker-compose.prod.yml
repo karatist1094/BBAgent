@@ -1,0 +1,116 @@
+services:
+  app_postgres:
+    environment:
+      POSTGRES_PASSWORD: ${APP_POSTGRES_PASSWORD:?Set a PostgreSQL bootstrap password}
+      BANK_DB_PASSWORD: ${BANK_DB_PASSWORD:?Set a bank database password}
+      COORDINATOR_DB_PASSWORD: ${COORDINATOR_DB_PASSWORD:?Set a coordinator database password}
+      WEB_DB_PASSWORD: ${WEB_DB_PASSWORD:?Set a web database password}
+      KNOWLEDGE_DB_PASSWORD: ${KNOWLEDGE_DB_PASSWORD:?Set a knowledge database password}
+      KC_DB_PASS: ${KC_DB_PASS:?Set a Keycloak database password}
+    ports: !reset []
+
+  keycloak:
+    command: start
+    environment:
+      KC_HOSTNAME: ${KC_COMPUTER_URL:?Set the public HTTPS Keycloak URL}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_ADMIN_PASSWORD:?Set a Keycloak bootstrap password}
+      KC_DB_PASSWORD: ${KC_DB_PASS:?Set the Keycloak database password}
+      KC_PROXY_HEADERS: xforwarded
+      KC_HTTP_ENABLED: "true"
+      KC_HOSTNAME_STRICT: "true"
+    ports: !override
+      - "127.0.0.1:${KC_PORT:-8180}:8080"
+
+  keycloak_bootstrap:
+    environment:
+      ENVIRONMENT: prod
+      KC_VERIFY_SSL: "true"
+      KC_ADMIN_PASSWORD: ${KC_ADMIN_PASSWORD:?Set a Keycloak bootstrap password}
+      KC_CLIENT_SECRET: ${KC_CLIENT_SECRET:?Set an OIDC client secret}
+      KC_ADMIN_SECRET: ${KC_ADMIN_SECRET:?Set a Keycloak admin client secret}
+      KC_BOOTSTRAP_USER_PASSWORD: ${KC_BOOTSTRAP_USER_PASSWORD:?Set the synthetic demo account password}
+      KC_APP_REDIRECT_URI: ${BBAGENT_OIDC_REDIRECT_URI:?Set the HTTPS Web URL ending in /auth/callback}
+      REDIS_PASS: ${REDIS_PASS:?Set a Redis password}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?Set a URL-safe RabbitMQ password}
+
+  profile_service:
+    environment:
+      ENVIRONMENT: prod
+      KC_VERIFY_SSL: "true"
+      KC_ADMIN_PASSWORD: ${KC_ADMIN_PASSWORD:?Set a Keycloak bootstrap password}
+      KC_CLIENT_SECRET: ${KC_CLIENT_SECRET:?Set an OIDC client secret}
+      KC_ADMIN_SECRET: ${KC_ADMIN_SECRET:?Set a Keycloak admin client secret}
+      POST_LOGOUT_REDIRECT_URI: ${POST_LOGOUT_REDIRECT_URI:?Set the public HTTPS Web URL}
+      REDIS_PASS: ${REDIS_PASS:?Set a Redis password}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?Set a URL-safe RabbitMQ password}
+    ports: !reset []
+
+  redis:
+    environment:
+      REDIS_PASS: ${REDIS_PASS:?Set a Redis password}
+    ports: !reset []
+
+  rabbitmq:
+    environment:
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Set a URL-safe RabbitMQ password}
+    ports: !reset []
+
+  kafka:
+    ports: !reset []
+
+  knowledge:
+    environment:
+      DATABASE_URL: ${KNOWLEDGE_DB_URL:?Set the PostgreSQL knowledge DSN}
+    ports: !reset []
+
+  bank:
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    environment:
+      BANK_DB_URL: ${BANK_DB_URL:?Set the PostgreSQL bank DSN}
+      BANK_OTP_CODE: ${BANK_OTP_CODE:?Set the synthetic simulator OTP code}
+      BANK_ALLOW_FAULT_INJECTION: "false"
+      BANK_ALLOW_SCENARIO_RESET: "false"
+    ports: !reset []
+
+  agent:
+    environment:
+      SPRING_PROFILES_ACTIVE: live
+      AGENT_LLM_PROVIDER: openai-compatible
+      AGENT_LLM_ALLOW_OPENROUTER: "false"
+      AGENT_SERVICE_TOKEN: ${AGENT_SERVICE_TOKEN:?Set an internal Agent token}
+      AGENT_LLM_BASE_URL: ${AGENT_LLM_BASE_URL:?Set the approved OpenAI-compatible endpoint}
+      AGENT_LLM_ALLOWED_HOSTS: ${AGENT_LLM_ALLOWED_HOSTS:?Set the exact approved LLM host and port}
+      AGENT_LLM_MODEL: ${AGENT_LLM_MODEL:?Set the deployed model name}
+      AGENT_LLM_RESPONSE_FORMAT_TYPE: ${AGENT_LLM_RESPONSE_FORMAT_TYPE:-json_schema}
+    ports: !reset []
+
+  coordinator:
+    environment:
+      COORDINATOR_DB_URL: ${COORDINATOR_DB_URL:?Set the PostgreSQL coordinator DSN}
+      COORDINATOR_AGENT_SERVICE_TOKEN: ${AGENT_SERVICE_TOKEN:?Set an internal Agent token}
+
+  coordinator_worker:
+    environment:
+      COORDINATOR_DB_URL: ${COORDINATOR_DB_URL:?Set the PostgreSQL coordinator DSN}
+      COORDINATOR_AGENT_SERVICE_TOKEN: ${AGENT_SERVICE_TOKEN:?Set an internal Agent token}
+
+  voice:
+    environment:
+      VOICE_PROVIDER: local
+      HF_HUB_OFFLINE: "1"
+      WHISPER_MODEL: /models/${WHISPER_MODEL:-small}
+    volumes: !override
+      - ${WHISPER_MODEL_DIR:?Set the directory containing the approved offline Whisper model}:/models:ro
+    ports: !reset []
+
+  web:
+    command: ["uvicorn", "backend.app:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    environment:
+      BBAGENT_DB_URL: ${BBAGENT_DB_URL:?Set the PostgreSQL web DSN}
+      BBAGENT_GATEWAY_SECRET: ""
+      BBAGENT_KEYCLOAK_CLIENT_SECRET: ${KC_CLIENT_SECRET:?Set an OIDC client secret}
+      BBAGENT_COOKIE_SECURE: "true"
+      BBAGENT_OIDC_AUTH_URL: ${KC_COMPUTER_URL:?Set the public HTTPS Keycloak URL}/realms/${KC_REALM:-bba-profile-service-realm}/protocol/openid-connect/auth
+      BBAGENT_OIDC_REDIRECT_URI: ${BBAGENT_OIDC_REDIRECT_URI:?Set the HTTPS Web URL ending in /auth/callback}
+    ports: !override
+      - "127.0.0.1:${WEB_PORT:-8000}:8000"

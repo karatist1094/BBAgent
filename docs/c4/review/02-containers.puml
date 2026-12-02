@@ -1,0 +1,33 @@
+@startuml
+skinparam linetype ortho
+skinparam shadowing false
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName SansSerif
+skinparam defaultFontColor #20384A
+skinparam ArrowColor #395A70
+skinparam nodesep 40
+skinparam ranksep 44
+title BBAgent  |  Как связаны основные приложения
+rectangle "**Браузер**\nReact + TypeScript\nЧат, карточка платежа, поток SSE" as ui #DFECF9
+rectangle "**Web BFF**\nFastAPI · SQLite\nСессии, история и подтверждение" as web #DFECF9
+rectangle "**Профили и вход**\nProfile Service · FastAPI / gRPC\nKeycloak · PostgreSQL · Redis" as profile #E8EEF1
+queue "**Apache Kafka**\nКоманды и события\nUI, банка, справочника и агента" as kafka #F6E5C5
+rectangle "**Mock Bank**\nFastAPI · SQLite\nСчета, черновики, OTP и подпись" as bank #B7DFD7
+rectangle "**Knowledge**\nFastAPI · PostgreSQL + pgvector\nПоиск действующих правил" as know #B7DFD7
+rectangle "**Coordinator**\nPython · SQLite\nСостояние сценария и outbox" as coord #B7DFD7
+queue "**RabbitMQ**\nОчередь AI-шагов ai.steps" as rabbit #F6E5C5
+rectangle "**Worker**\nCelery · общая SQLite координатора\nВызывает агента, сохраняет решение" as worker #DFECF9
+rectangle "**Agent**\nSpring Boot · POST /steps\nВыбирает одно разрешённое действие" as agent #DFECF9
+ui -right-> web
+web -right-> profile
+web -down-> bank
+bank -right-> profile
+web -down-> kafka
+kafka <--> bank
+kafka <--> know
+kafka <--> coord
+coord -down-> rabbit
+rabbit -right-> worker
+worker -right-> agent
+caption Синие блоки — интерфейс и обработка запроса. Зелёные — сценарий и предметные сервисы.\nЛиния Web BFF → Mock Bank показывает прямой HTTP-вызов для OTP и подписи. Хранилища указаны у владельцев.
+@enduml

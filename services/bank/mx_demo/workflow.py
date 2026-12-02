@@ -1,6 +1,7 @@
 import hmac
-import sqlite3
 from datetime import UTC, datetime, timedelta
+
+import psycopg
 
 from .domain import PaymentData, Status, utc_text, valid_iban
 from .events import transition
@@ -9,7 +10,7 @@ from .storage import Storage, counterparty, document_digest, owned_account, paym
 
 
 def failure_reason(
-    db: sqlite3.Connection, client_id: str, data: PaymentData
+    db: psycopg.Connection[dict], client_id: str, data: PaymentData
 ) -> str | None:
     payer = owned_account(db, client_id, data.payer.iban)
     if not payer["active"]:
@@ -21,12 +22,12 @@ def failure_reason(
     return None
 
 
-def validate_requisites(db: sqlite3.Connection, data: PaymentData) -> bool:
+def validate_requisites(db: psycopg.Connection[dict], data: PaymentData) -> bool:
     for party in (data.payer, data.recipient):
         if not valid_iban(party.iban) or party.iban[4:8] != party.bic[:4]:
             return False
         if (
-            db.execute("SELECT bic FROM banks WHERE bic = ?", (party.bic,)).fetchone()
+            db.execute("SELECT bic FROM banks WHERE bic = %s", (party.bic,)).fetchone()
             is None
         ):
             return False
@@ -34,16 +35,16 @@ def validate_requisites(db: sqlite3.Connection, data: PaymentData) -> bool:
 
 
 def add_mx(
-    db: sqlite3.Connection, payment_id: str, version: str, at: str, xml: bytes
+    db: psycopg.Connection[dict], payment_id: str, version: str, at: str, xml: bytes
 ) -> None:
     db.execute(
-        "INSERT INTO mx_messages(payment_id, version, created_at, xml) VALUES (?, ?, ?, ?)",
+        "INSERT INTO mx_messages(payment_id, version, created_at, xml) VALUES (%s, %s, %s, %s)",
         (payment_id, version, at, xml),
     )
 
 
 def book(
-    db: sqlite3.Connection,
+    db: psycopg.Connection[dict],
     payment_id: str,
     entry_type: str,
     iban: str,
@@ -51,11 +52,11 @@ def book(
     at: str,
 ) -> None:
     db.execute(
-        "INSERT INTO ledger(payment_id, entry_type, iban, amount_minor, booked_at) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO ledger(payment_id, entry_type, iban, amount_minor, booked_at) VALUES (%s, %s, %s, %s, %s)",
         (payment_id, entry_type, iban, amount, at),
     )
     db.execute(
-        "UPDATE accounts SET balance_minor = balance_minor + ? WHERE iban = ?",
+        "UPDATE accounts SET balance_minor = balance_minor + %s WHERE iban = %s",
         (amount, iban),
     )
 
@@ -77,10 +78,10 @@ class Workflow:
         }
 
     def enqueue(
-        self, db: sqlite3.Connection, payment_id: str, stage: str, now: datetime
+        self, db: psycopg.Connection[dict], payment_id: str, stage: str, now: datetime
     ) -> None:
         db.execute(
-            "INSERT INTO payment_jobs(payment_id, stage, available_at) VALUES (?, ?, ?)",
+            "INSERT INTO payment_jobs(payment_id, stage, available_at) VALUES (%s, %s, %s)",
             (payment_id, stage, (now + self.delay).timestamp()),
         )
 
@@ -88,28 +89,28 @@ class Workflow:
         with self.storage.transaction(write=True) as db:
             now = datetime.now(UTC)
             job = db.execute(
-                """SELECT * FROM payment_jobs WHERE processed_at IS NULL AND available_at <= ?
+                """SELECT * FROM payment_jobs WHERE processed_at IS NULL AND available_at <= %s
                    ORDER BY available_at, job_id LIMIT 1""",
                 (now.timestamp(),),
             ).fetchone()
             if job is None:
                 return False
             payment = db.execute(
-                "SELECT * FROM payments WHERE payment_id = ?",
+                "SELECT * FROM payments WHERE payment_id = %s",
                 (job["payment_id"],),
             ).fetchone()
             expected, process = self.stages[job["stage"]]
             if payment["status"] == expected:
                 process(db, payment, payment_data(payment), now)
             db.execute(
-                "UPDATE payment_jobs SET processed_at = ? WHERE job_id = ?",
+                "UPDATE payment_jobs SET processed_at = %s WHERE job_id = %s",
                 (utc_text(now), job["job_id"]),
             )
             return True
 
     def _matches(self, db, payment, data, version, render) -> bool:
         row = db.execute(
-            "SELECT xml, created_at FROM mx_messages WHERE payment_id = ? AND version = ?",
+            "SELECT xml, created_at FROM mx_messages WHERE payment_id = %s AND version = %s",
             (payment["payment_id"], version),
         ).fetchone()
         if row is None:
@@ -159,7 +160,7 @@ class Workflow:
         book(db, payment_id, "DEBIT", data.payer.iban, -data.amount_minor, at)
         add_mx(db, payment_id, TRANSFER, at, transfer)
         db.execute(
-            "UPDATE payments SET accepted_at = ? WHERE payment_id = ?", (at, payment_id)
+            "UPDATE payments SET accepted_at = %s WHERE payment_id = %s", (at, payment_id)
         )
         transition(db, payment, Status.ACCEPTED, at)
         self.enqueue(db, payment_id, "BISS_SEND", now)
@@ -192,11 +193,11 @@ class Workflow:
             return
         db.execute(
             """INSERT INTO settlements(payment_id, direction, debit_bic, credit_bic, amount_minor, settled_at)
-               VALUES (?, 'FORWARD', ?, ?, ?, ?)""",
+               VALUES (%s, 'FORWARD', %s, %s, %s, %s)""",
             (payment_id, data.payer.bic, data.recipient.bic, data.amount_minor, at),
         )
         db.execute(
-            "UPDATE payments SET settled_at = ? WHERE payment_id = ?", (at, payment_id)
+            "UPDATE payments SET settled_at = %s WHERE payment_id = %s", (at, payment_id)
         )
         transition(db, payment, Status.SETTLED, at)
         self.enqueue(db, payment_id, "RECIPIENT_PROCESS", now)
@@ -218,7 +219,7 @@ class Workflow:
             return
         book(db, payment_id, "CREDIT", data.recipient.iban, data.amount_minor, at)
         db.execute(
-            "UPDATE payments SET credited_at = ? WHERE payment_id = ?", (at, payment_id)
+            "UPDATE payments SET credited_at = %s WHERE payment_id = %s", (at, payment_id)
         )
         transition(db, payment, Status.CREDITED, at)
         self.enqueue(db, payment_id, "RECONCILE_CREDIT", now)
@@ -228,7 +229,7 @@ class Workflow:
         payment_id = payment["payment_id"]
         if not self._matches(db, payment, data, RETURN, self.codec.payment_return):
             db.execute(
-                "UPDATE payments SET reconciliation = 'EXCEPTION' WHERE payment_id = ?",
+                "UPDATE payments SET reconciliation = 'EXCEPTION' WHERE payment_id = %s",
                 (payment_id,),
             )
             transition(
@@ -242,12 +243,12 @@ class Workflow:
             return
         db.execute(
             """INSERT INTO settlements(payment_id, direction, debit_bic, credit_bic, amount_minor, settled_at)
-               VALUES (?, 'RETURN', ?, ?, ?, ?)""",
+               VALUES (%s, 'RETURN', %s, %s, %s, %s)""",
             (payment_id, data.recipient.bic, data.payer.bic, data.amount_minor, at),
         )
         book(db, payment_id, "RETURN", data.payer.iban, data.amount_minor, at)
         db.execute(
-            "UPDATE payments SET returned_at = ? WHERE payment_id = ?", (at, payment_id)
+            "UPDATE payments SET returned_at = %s WHERE payment_id = %s", (at, payment_id)
         )
         transition(db, payment, Status.RETURNED, at, reason="ACCOUNT_CLOSED")
         self.enqueue(db, payment_id, "RECONCILE_RETURN", now)
@@ -257,14 +258,14 @@ class Workflow:
         entries = {
             row["entry_type"]: (row["iban"], row["amount_minor"])
             for row in db.execute(
-                "SELECT entry_type, iban, amount_minor FROM ledger WHERE payment_id = ? LIMIT 4",
+                "SELECT entry_type, iban, amount_minor FROM ledger WHERE payment_id = %s LIMIT 4",
                 (payment_id,),
             )
         }
         placements = {
             row["direction"]: (row["debit_bic"], row["credit_bic"], row["amount_minor"])
             for row in db.execute(
-                "SELECT direction, debit_bic, credit_bic, amount_minor FROM settlements WHERE payment_id = ? LIMIT 2",
+                "SELECT direction, debit_bic, credit_bic, amount_minor FROM settlements WHERE payment_id = %s LIMIT 2",
                 (payment_id,),
             )
         }
@@ -286,7 +287,7 @@ class Workflow:
                 data.amount_minor,
             )
         report = db.execute(
-            "SELECT xml, created_at FROM mx_messages WHERE payment_id = ? AND version = ?",
+            "SELECT xml, created_at FROM mx_messages WHERE payment_id = %s AND version = %s",
             (payment_id, REPORT),
         ).fetchone()
         confirmed = False
@@ -306,7 +307,7 @@ class Workflow:
             and placements == expected_placements
         )
         db.execute(
-            "UPDATE payments SET reconciliation = ? WHERE payment_id = ?",
+            "UPDATE payments SET reconciliation = %s WHERE payment_id = %s",
             ("MATCHED" if matched else "EXCEPTION", payment_id),
         )
         transition(

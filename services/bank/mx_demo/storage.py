@@ -1,9 +1,14 @@
 import json
-import sqlite3
 from contextlib import contextmanager
 from dataclasses import asdict
 from hashlib import sha256
 from pathlib import Path
+
+import psycopg
+from psycopg import sql
+from psycopg.rows import dict_row
+
+from app.store import normalize_pg_url
 
 from .domain import (
     DEMO_CLIENT_ID,
@@ -21,7 +26,7 @@ def encode(data: object) -> str:
     )
 
 
-def payment_data(row: sqlite3.Row) -> PaymentData:
+def payment_data(row: dict) -> PaymentData:
     data = json.loads(row["data"])
     return PaymentData(
         Party(**data["payer"]),
@@ -32,7 +37,7 @@ def payment_data(row: sqlite3.Row) -> PaymentData:
     )
 
 
-def document_digest(payment: sqlite3.Row) -> bytes:
+def document_digest(payment: dict) -> bytes:
     contract = {
         "payment_id": payment["payment_id"],
         "draft_version": payment["draft_version"],
@@ -45,33 +50,21 @@ def document_digest(payment: sqlite3.Row) -> bytes:
 
 
 class Storage:
-    def __init__(self, path: Path):
-        self.path = path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with self.transaction() as connection:
-            connection.executescript(
-                Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
-            )
+    def __init__(self, database_url: str, schema: str = "mx_demo"):
+        self.database_url = normalize_pg_url(database_url)
+        self.schema = schema
+        with self.transaction(write=True) as db:
+            db.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(sql.Identifier(schema)))
+            db.execute(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
         self.seed()
 
     @contextmanager
     def transaction(self, *, write: bool = False):
-        connection = sqlite3.connect(self.path, isolation_level=None, timeout=5)
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys = ON")
-        try:
+        with psycopg.connect(self.database_url, row_factory=dict_row) as db:
+            db.execute(sql.SQL("SET LOCAL search_path TO {}").format(sql.Identifier(self.schema)))
             if write:
-                connection.execute("BEGIN IMMEDIATE")
-            else:
-                connection.execute("BEGIN")
-            yield connection
-            if write:
-                connection.commit()
-        except BaseException:
-            connection.rollback()
-            raise
-        finally:
-            connection.close()
+                db.execute("SELECT pg_advisory_xact_lock(73910423, hashtext(%s))", (self.schema,))
+            yield db
 
     def seed(self) -> None:
         parties = (
@@ -112,21 +105,21 @@ class Storage:
                 150_000_000,
             ),
         )
-        with self.transaction(write=True) as db:
-            db.executemany(
-                "INSERT OR IGNORE INTO banks(bic) VALUES (?)",
+        with self.transaction(write=True) as db, db.cursor() as cursor:
+            cursor.executemany(
+                "INSERT INTO banks(bic) VALUES (%s) ON CONFLICT (bic) DO NOTHING",
                 [("AAAABY2X",), ("BBBBBY2X",)],
             )
-            db.executemany(
-                """INSERT OR IGNORE INTO accounts(iban, bic, client_id, owner, active, balance_minor, limit_minor)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            cursor.executemany(
+                """INSERT INTO accounts(iban, bic, client_id, owner, active, balance_minor, limit_minor)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (iban) DO NOTHING""",
                 [
                     (p.iban, p.bic, client, p.name, active, balance, limit)
                     for p, client, active, balance, limit in parties
                 ],
             )
-            db.executemany(
-                "INSERT OR IGNORE INTO counterparties(id, client_id, iban, screening) VALUES (?, ?, ?, ?)",
+            cursor.executemany(
+                "INSERT INTO counterparties(id, client_id, iban, screening) VALUES (%s, %s, %s, %s) ON CONFLICT (client_id, id) DO NOTHING",
                 [
                     ("regular", DEMO_CLIENT_ID, parties[1][0].iban, "PASS"),
                     ("review", DEMO_CLIENT_ID, parties[2][0].iban, "REVIEW"),
@@ -136,9 +129,9 @@ class Storage:
             )
 
 
-def owned_payment(db: sqlite3.Connection, actor: Actor, payment_id: str) -> sqlite3.Row:
+def owned_payment(db: psycopg.Connection[dict], actor: Actor, payment_id: str) -> dict:
     row = db.execute(
-        "SELECT * FROM payments WHERE client_id = ? AND payment_id = ?",
+        "SELECT * FROM payments WHERE client_id = %s AND payment_id = %s",
         (actor.client_id, payment_id),
     ).fetchone()
     if row is None:
@@ -146,9 +139,9 @@ def owned_payment(db: sqlite3.Connection, actor: Actor, payment_id: str) -> sqli
     return row
 
 
-def owned_account(db: sqlite3.Connection, client_id: str, iban: str) -> sqlite3.Row:
+def owned_account(db: psycopg.Connection[dict], client_id: str, iban: str) -> dict:
     row = db.execute(
-        "SELECT * FROM accounts WHERE client_id = ? AND iban = ?", (client_id, iban)
+        "SELECT * FROM accounts WHERE client_id = %s AND iban = %s", (client_id, iban)
     ).fetchone()
     if row is None:
         raise PaymentError(422, "ACCOUNT_NOT_FOUND", "Счёт списания недоступен.")
@@ -156,11 +149,11 @@ def owned_account(db: sqlite3.Connection, client_id: str, iban: str) -> sqlite3.
 
 
 def counterparty(
-    db: sqlite3.Connection, client_id: str, recipient_id: str
-) -> sqlite3.Row:
+    db: psycopg.Connection[dict], client_id: str, recipient_id: str
+) -> dict:
     row = db.execute(
         """SELECT a.*, c.screening FROM counterparties c JOIN accounts a ON a.iban = c.iban
-           WHERE c.client_id = ? AND c.id = ?""",
+           WHERE c.client_id = %s AND c.id = %s""",
         (client_id, recipient_id),
     ).fetchone()
     if row is None:
@@ -170,5 +163,5 @@ def counterparty(
     return row
 
 
-def account_party(account: sqlite3.Row) -> Party:
+def account_party(account: dict) -> Party:
     return Party(account["owner"], account["iban"], account["bic"])

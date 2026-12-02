@@ -4,11 +4,12 @@ import os
 
 from fastapi.testclient import TestClient
 
-os.environ["BBAGENT_DB"] = ":memory:"
+os.environ["BBAGENT_DB_URL"] = "memory://"
+os.environ["BBAGENT_RATE_LIMIT_ENABLED"] = "false"
 os.environ.pop("BBAGENT_KAFKA", None)
 
 import backend.app as web_app
-from backend.app import DB, app, normalize_run_updated
+from backend.app import STORE, app, normalize_run_updated
 
 
 def main():
@@ -76,12 +77,10 @@ def main():
         reason = chat("Почему ты так решил?", key + "-why", result["run_id"])
         assert reason["trace"] == result["trace"]
     assert chat("Хватит ли денег к пятнице?", "test-forecast")["forecast"]["expected"] == "1459.50"
-    with DB:
-        DB.execute("UPDATE sessions SET can_sign=0 WHERE id=?", (client.cookies["bbagent"],))
+    STORE.set_session_can_sign(client.cookies["bbagent"], 0)
     pending = chat("Повтори последний платёж ООО Ромашка", "test-role")
     payment("/payments/" + pending["payment"]["id"] + "/challenge", {"version": 1}, expected=403)
-    with DB:
-        DB.execute("UPDATE sessions SET can_sign=1 WHERE id=?", (client.cookies["bbagent"],))
+    STORE.set_session_can_sign(client.cookies["bbagent"], 1)
     payment("/payments/" + pending["payment"]["id"] + "/edit", {"version": 1, "purpose": "Повторная поставка"})
     assert run(pending["run_id"])["payment"]["version"] == 2
     bad = client.post("/chat", headers=headers, json={"message": "ok"})
@@ -137,7 +136,7 @@ def main():
     try:
         web_app.BROKERS = "unused-in-test:9092"
         resumed = chat("Почему ты так решил?", "test-kafka-resume", source["run_id"])
-        event = json.loads(DB.execute("SELECT body FROM outbox ORDER BY rowid DESC LIMIT 1").fetchone()[0])
+        event = json.loads(STORE.list_outbox(10)[-1]["body"])
         assert event["run_id"] == resumed["run_id"]
         assert event["payload"]["continuation_id"] == source["run_id"]
         other_csrf = other.get("/session").json()["csrf"]

@@ -21,7 +21,20 @@ public class ContourAllowlistValidator {
 
         URI resolvedUri = combinePath(baseUri, properties.getChatCompletionsPath());
         validateUriAgainstAllowlist(resolvedUri, properties.getAllowedHosts());
+        if (isOpenRouter(resolvedUri)
+                && (!properties.isAllowOpenRouter() || !properties.hasApiKey()
+                || !"https".equalsIgnoreCase(resolvedUri.getScheme()) || effectivePort(resolvedUri) != 443)) {
+            throw new LlmUnavailableException("OpenRouter requires explicit opt-in, credentials and HTTPS on port 443");
+        }
         return resolvedUri;
+    }
+
+    static boolean isOpenRouter(URI uri) {
+        String host = uri.getHost().toLowerCase(Locale.ROOT);
+        if (host.endsWith(".")) {
+            host = host.substring(0, host.length() - 1);
+        }
+        return host.equals("openrouter.ai") || host.endsWith(".openrouter.ai");
     }
 
     public String safeEndpointSummary(URI uri) {

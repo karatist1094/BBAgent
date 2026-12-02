@@ -80,3 +80,142 @@ test('reconnects SSE and restores an update made in another tab', async ({ brows
     await other.close();
   }
 });
+
+test('renders structured RunUpdated clarify choices, sources, forecast, trace, and MX receipts', async ({ page }) => {
+  const session = { csrf: 'test-csrf', demo: false, can_sign: true, balance: null };
+  const run = {
+    run_id: 'run-structured-1',
+    version: 3,
+    trace_id: 'trace-mx-001',
+    message: 'Проверь Агро и прогноз',
+    status: 'waiting_confirmation',
+    answer: 'Выберите контрагента или подтвердите черновик.',
+    bank_status: 'Принят банком',
+    document_date: '01.12.2026',
+    bank_accepted_at: '01.12.2026 12:00:00',
+    choices: [{ id: 'cp-42', label: 'ООО АгроПром', message: 'Выбираю ООО АгроПром' }],
+    sources: [{ id: 'doc-77', type: 'document', label: 'Платёж #77', date: '01.12.2026', step_id: 'step-1', operation: 'documents.search' }],
+    forecast: {
+      currency: 'BYN',
+      balance: '1000.00',
+      incoming: '200.00',
+      outgoing: '700.00',
+      expected: '500.00',
+      horizon: 'до пятницы',
+      balance_date: '03.12.2026',
+      target_date: '04.12.2026',
+      assumptions: ['Учтена аренда 700 BYN'],
+      gaps: [],
+      sources: ['tx-rent-1'],
+    },
+    payment: {
+      id: 'pay-77',
+      version: 1,
+      recipient: 'ООО АгроПром',
+      account: 'BY00UNBS30120000000000000000',
+      purpose: 'Аванс',
+      amount: '500.00',
+      fee: '0.00',
+      total: '500.00',
+      currency: 'BYN',
+      min_balance: '500.00',
+    },
+    bank_result: {
+      stage: 'SETTLED',
+      reconciliation: 'MATCHED',
+      receipts: [{ message_type: 'pacs.002.001.10', status: 'ACSC', receipt_id: 'rcpt-9', at: '2026-12-01T12:01:00Z' }],
+      reconciliation_history: [{ status: 'MATCHED', at: '2026-12-01T12:02:00Z', note: 'Сверка BISS пройдена' }],
+    },
+    trace: [{ step_id: 'step-1', operation: 'documents.search', status: 'done', outcome: 'Найдено 1', at: '2026-12-01T11:59:00Z' }],
+  };
+
+  await page.route('**/session', route => route.fulfill({ json: session }));
+  await page.route('**/runs', route => route.fulfill({ json: [run] }));
+  await page.route('**/runs/run-structured-1/events*', route => route.fulfill({ status: 200, contentType: 'text/event-stream', body: ': ok\n\n' }));
+
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: /ООО АгроПром.*cp-42/ })).toBeVisible();
+  const forecast = page.getByRole('region', { name: 'Прогноз остатка' });
+  await expect(forecast.getByText('Дата банковского снимка: 03.12.2026 · Горизонт до 04.12.2026')).toBeVisible();
+  await expect(forecast.getByText('Плановые списания')).toBeVisible();
+  await expect(forecast.getByText('700,00 BYN', { exact: true })).toBeVisible();
+  await expect(page.getByText('Неснижаемый остаток')).toBeVisible();
+  await expect(page.getByText('Дата документа: 01.12.2026')).toBeVisible();
+  await expect(page.getByText('Принят банком: 01.12.2026 12:00:00')).toBeVisible();
+  await page.getByText('MX-квитанции и сверка').click();
+  await expect(page.getByText('pacs.002.001.10')).toBeVisible();
+  await expect(page.getByText('Сверка BISS пройдена')).toBeVisible();
+  await page.getByText('Платёж #77 · 01.12.2026').click();
+  await page.getByRole('button', { name: 'Показать шаг' }).click();
+  await expect(page.getByText('trace-mx-001')).toBeVisible();
+});
+
+test('records voice input and populates composer via /api/voice/transcribe', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: { getUserMedia: async () => ({ getTracks: () => [{ stop: () => {} }] }) },
+    });
+    class FakeMediaRecorder {
+      mimeType = 'audio/webm';
+      ondataavailable: ((e: { data: Blob }) => void) | null = null;
+      onstop: (() => void) | null = null;
+      static isTypeSupported() { return true; }
+      start() {}
+      stop() {
+        this.ondataavailable?.({ data: new Blob(['voice-bytes'], { type: 'audio/webm' }) });
+        this.onstop?.();
+      }
+    }
+    (window as unknown as { MediaRecorder: unknown }).MediaRecorder = FakeMediaRecorder;
+  });
+
+  await page.route('**/api/voice/transcribe', route => {
+    expect(route.request().headers().accept).toBe('application/x-ndjson');
+    return route.fulfill({
+      contentType: 'application/x-ndjson',
+      body: [
+        { type: 'partial', text: 'Сколько денег' },
+        { type: 'final', text: 'Сколько денег на счёте?' },
+      ].map(event => JSON.stringify(event)).join('\n') + '\n',
+    });
+  });
+
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Голосовой ввод' }).click();
+  await page.getByRole('button', { name: 'Остановить запись' }).click();
+  await expect(page.getByRole('textbox', { name: 'Сообщение' })).toHaveValue('Сколько денег на счёте?');
+});
+
+test('reviews and edits recognized payment fields before sending anything', async ({ page }) => {
+  let sent = 0;
+  await page.route('**/api/documents/recognize', route => route.fulfill({ json: {
+    method: 'text', text: 'Получатель: ООО Ромашка',
+    fields: { recipient: 'ООО Ромашка', amount: '123.00', currency: 'BYN' },
+  } }));
+  page.on('request', request => { if (new URL(request.url()).pathname === '/chat' && request.method() === 'POST') sent++; });
+  await page.goto('/');
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'invoice.txt', mimeType: 'text/plain', buffer: Buffer.from('Получатель: ООО Ромашка'),
+  });
+  const review = page.getByRole('region', { name: 'Распознанный документ' });
+  await expect(review.getByLabel('Получатель')).toHaveValue('ООО Ромашка');
+  await review.getByLabel('Назначение').fill('Услуги по договору');
+  await review.getByRole('button', { name: 'Вставить реквизиты в сообщение' }).click();
+  await expect(page.getByRole('textbox', { name: 'Сообщение' })).toHaveValue(/Назначение: Услуги по договору/);
+  await expect(review.getByRole('status')).toHaveText('Реквизиты в сообщении');
+  expect(sent).toBe(0);
+});
+
+test('reads an MX status report and rejects a malformed replacement', async ({ page }) => {
+  await page.goto('/');
+  const upload = page.locator('input[type=file]');
+  await upload.setInputFiles('../bank/examples/pacs.002.001.10.xml');
+  const review = page.getByRole('region', { name: 'Распознанный документ' });
+  await expect(review.getByRole('status')).toHaveText('MX проверен по схеме');
+  await expect(review.getByRole('region', { name: 'Отчёт MX' })).toContainText('Расчёт завершён · ACSC');
+  await expect(review.getByRole('button', { name: 'Вставить реквизиты в сообщение' })).toHaveCount(0);
+  await upload.setInputFiles({ name: 'bad.mx', mimeType: 'application/xml', buffer: Buffer.from('<Document>') });
+  await expect(review.getByRole('status')).toHaveText('Файл не прочитан');
+  await expect(review.getByRole('alert')).toContainText('Не удалось прочитать XML');
+  await expect(review.getByRole('region', { name: 'Отчёт MX' })).toHaveCount(0);
+});

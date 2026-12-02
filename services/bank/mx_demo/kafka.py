@@ -1,8 +1,9 @@
 import asyncio
 import json
 import logging
-import sqlite3
 from datetime import UTC, datetime
+
+import psycopg
 
 from .domain import utc_text
 from .storage import Storage
@@ -15,7 +16,7 @@ def next_event(storage: Storage) -> tuple[str, str, int, str] | None:
         row = db.execute(
             """SELECT e.payment_id, e.state_version, e.envelope FROM payment_events e
                LEFT JOIN bank_event_deliveries d ON d.payment_id = e.payment_id AND d.state_version = e.state_version
-               WHERE d.payment_id IS NULL ORDER BY e.rowid LIMIT 1"""
+               WHERE d.payment_id IS NULL ORDER BY e.delivery_order LIMIT 1"""
         ).fetchone()
     if row is None:
         return None
@@ -31,8 +32,8 @@ def next_event(storage: Storage) -> tuple[str, str, int, str] | None:
 def acknowledge(storage: Storage, payment_id: str, version: int) -> None:
     with storage.transaction(write=True) as db:
         db.execute(
-            """INSERT OR IGNORE INTO bank_event_deliveries(payment_id, state_version, published_at)
-               VALUES (?, ?, ?)""",
+            """INSERT INTO bank_event_deliveries(payment_id, state_version, published_at)
+               VALUES (%s, %s, %s) ON CONFLICT (payment_id, state_version) DO NOTHING""",
             (payment_id, version, utc_text(datetime.now(UTC))),
         )
 
@@ -62,7 +63,7 @@ async def publish_events(storage: Storage, bootstrap: str) -> None:
                         key=run_id.encode("utf-8"),
                     )
                 await asyncio.to_thread(acknowledge, storage, payment_id, version)
-        except (KafkaError, OSError, TimeoutError, sqlite3.Error) as error:
+        except (KafkaError, OSError, TimeoutError, psycopg.Error) as error:
             logger.warning("Kafka outbox will retry after %s", type(error).__name__)
         finally:
             await producer.stop()

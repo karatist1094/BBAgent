@@ -24,7 +24,28 @@ public class LiveLlmProperties {
     private Long connectTimeoutMs;
     private List<String> allowedHosts = new ArrayList<>(List.of("localhost", "127.0.0.1"));
     private double temperature = 0.1;
+    private Integer maxTokens = 1024;
     private String responseFormatType;
+    private String httpReferer;
+    private String xTitle;
+    private boolean allowOpenRouter;
+
+    public double resolvedTemperature() {
+        if (Double.isNaN(temperature) || temperature < 0.0) {
+            return 0.0;
+        }
+        return Math.min(0.1, temperature);
+    }
+
+    public Integer resolvedMaxTokens() {
+        if (maxTokens == null) {
+            return 1024;
+        }
+        if (maxTokens <= 0 || maxTokens > 4096) {
+            throw new IllegalArgumentException("agent.llm.max-tokens must be between 1 and 4096");
+        }
+        return maxTokens;
+    }
 
     public Duration resolvedReadTimeout() {
         if (timeoutMs <= 0) {

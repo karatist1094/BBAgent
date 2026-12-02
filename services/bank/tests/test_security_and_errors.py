@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 import json
-import sqlite3
-from pathlib import Path
 
 import grpc
+import psycopg
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
@@ -61,8 +60,8 @@ class _FakeProfileClient:
         return None
 
 
-def test_slowapi_rate_limit_returns_429_json_and_headers(tmp_path: Path) -> None:
-    store = BankStore(tmp_path / "rate.sqlite3")
+def test_slowapi_rate_limit_returns_429_json_and_headers(bank_store: BankStore) -> None:
+    store = bank_store
     app = create_app(store, _FakeProfileClient(), rate_limit="2/minute")
     try:
         with TestClient(app) as test_client:
@@ -82,8 +81,8 @@ def test_slowapi_rate_limit_returns_429_json_and_headers(tmp_path: Path) -> None
         store.close()
 
 
-def test_readiness_returns_503_when_profile_grpc_unavailable(tmp_path: Path) -> None:
-    store = BankStore(tmp_path / "ready.sqlite3")
+def test_readiness_returns_503_when_profile_grpc_unavailable(bank_store: BankStore) -> None:
+    store = bank_store
     app = create_app(store, _FakeProfileClient(ready_flag=False))
     try:
         with TestClient(app) as test_client:
@@ -95,17 +94,17 @@ def test_readiness_returns_503_when_profile_grpc_unavailable(tmp_path: Path) -> 
 
 
 def test_custom_exception_handlers_cover_all_error_types_without_leaking_secrets(
-    tmp_path: Path,
+    bank_store: BankStore,
 ) -> None:
-    store = BankStore(tmp_path / "errors.sqlite3")
+    store = bank_store
     app: FastAPI = create_app(store, _FakeProfileClient())
 
     class _DummyModel(BaseModel):
         count: int
 
-    @app.get("/_test/sqlite")
-    def _raise_sqlite() -> None:
-        raise sqlite3.OperationalError("secret_table_sql_leak")
+    @app.get("/_test/database")
+    def _raise_database() -> None:
+        raise psycopg.OperationalError("secret_table_sql_leak")
 
     @app.get("/_test/json")
     def _raise_json() -> None:
@@ -129,7 +128,7 @@ def test_custom_exception_handlers_cover_all_error_types_without_leaking_secrets
 
     try:
         with TestClient(app, raise_server_exceptions=False) as test_client:
-            r_sql = test_client.get("/_test/sqlite")
+            r_sql = test_client.get("/_test/database")
             assert r_sql.status_code == 503
             assert r_sql.json()["code"] == "DATABASE_ERROR"
             assert "secret_table_sql_leak" not in r_sql.text

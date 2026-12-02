@@ -7,9 +7,9 @@ agent:
     provider: openai-compatible
     base-url: https://openrouter.ai/api/v1
     allowed-hosts: openrouter.ai:443
-    model: baidu/ernie-5.5-flash-preview:free
-    api-key: ${AGENT_LLM_API_KEY:}
+    model: ${AGENT_LLM_MODEL:qwen/qwen3.5-9b}
+    api-key: ${AGENT_LLM_API_KEY:${OPENROUTER_API_KEY:}}
     timeout-ms: ${AGENT_LLM_TIMEOUT_MS:45000}
-    response-format-type: json_object
+    response-format-type: ${AGENT_LLM_RESPONSE_FORMAT_TYPE:json_schema}
   security:
     service-token: ${AGENT_SERVICE_TOKEN:}
