@@ -1,4 +1,4 @@
-name: Component verification
+name: Component verification and coverage
 
 on:
   pull_request:
@@ -30,6 +30,15 @@ jobs:
           name: agent-jacoco
           path: services/agent/target/site/jacoco
           if-no-files-found: warn
+      - name: Upload Agent coverage to Codecov
+        if: always()
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: services/agent/target/site/jacoco/jacoco.xml
+          flags: agent
+          name: agent
+          fail_ci_if_error: false
 
   bank:
     runs-on: ubuntu-latest
@@ -56,7 +65,19 @@ jobs:
           python-version: '3.13'
       - uses: astral-sh/setup-uv@v5
       - run: uv sync --locked --project services/bank
-      - run: uv run --locked --project services/bank pytest -q services/bank/tests
+      - name: Test Bank with coverage
+        run: >-
+          uv run --locked --project services/bank --with pytest-cov pytest -q
+          --cov=services/bank/app --cov-report=xml:coverage-bank.xml services/bank/tests
+      - name: Upload Bank coverage to Codecov
+        if: always()
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage-bank.xml
+          flags: bank
+          name: bank
+          fail_ci_if_error: false
 
   coordinator:
     runs-on: ubuntu-latest
@@ -82,7 +103,20 @@ jobs:
         with:
           python-version: '3.13'
       - uses: astral-sh/setup-uv@v5
-      - run: uv run --project services/coordinator pytest -q services/coordinator/tests
+      - name: Test Coordinator with coverage
+        run: >-
+          uv run --locked --project services/coordinator --with pytest-cov pytest -q
+          --cov=services/coordinator/coordinator_app
+          --cov-report=xml:coverage-coordinator.xml services/coordinator/tests
+      - name: Upload Coordinator coverage to Codecov
+        if: always()
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage-coordinator.xml
+          flags: coordinator
+          name: coordinator
+          fail_ci_if_error: false
 
   knowledge:
     runs-on: ubuntu-latest
@@ -111,14 +145,36 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: '3.13'
-      - run: python -m pip install -r requirements-dev.txt
-      - run: pytest -q tests
+      - run: python -m pip install -r requirements-dev.txt pytest-cov
+      - name: Test Knowledge with coverage
+        run: pytest -q --cov=knowledge --cov-report=xml:coverage-knowledge.xml tests
+      - name: Upload Knowledge coverage to Codecov
+        if: always()
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: services/knowledge/coverage-knowledge.xml
+          flags: knowledge
+          name: knowledge
+          fail_ci_if_error: false
 
   web:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: web
+          POSTGRES_PASSWORD: web_dev
+          POSTGRES_DB: web
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U web -d web"
+          --health-interval 5s --health-timeout 5s --health-retries 20
     env:
       PYTHONPATH: .
+      WEB_TEST_DB_URL: postgresql://web:web_dev@127.0.0.1:5432/web
     defaults:
       run:
         working-directory: services/web
@@ -134,12 +190,77 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: services/web/package-lock.json
-      - run: python -m pip install -r requirements-dev.txt
-      - run: pytest -q tests
+      - run: python -m pip install -r requirements-dev.txt pytest-cov
+      - name: Test Web BFF with coverage
+        run: pytest -q --cov=backend --cov-report=xml:coverage-web.xml tests
+      - name: Upload Web coverage to Codecov
+        if: always()
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: services/web/coverage-web.xml
+          flags: web
+          name: web
+          fail_ci_if_error: false
       - run: npm ci
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - run: npm test
+
+  profile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: services/profile-service/backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --locked --project .
+      - name: Test profile-service with coverage
+        run: >-
+          uv run --locked --project . --with pytest-cov pytest -q
+          --cov=app --cov-report=xml:coverage-profile.xml
+      - name: Upload profile-service coverage to Codecov
+        if: always()
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: services/profile-service/backend/coverage-profile.xml
+          flags: profile
+          name: profile
+          fail_ci_if_error: false
+
+  voice:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: services/voice
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - run: python -m pip install -r requirements.txt pytest-cov
+      - name: Test Voice with coverage
+        run: pytest -q --cov=app --cov-report=xml:coverage-voice.xml tests
+      - name: Upload Voice coverage to Codecov
+        if: always()
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: services/voice/coverage-voice.xml
+          flags: voice
+          name: voice
+          fail_ci_if_error: false
 
   compose:
     runs-on: ubuntu-latest
