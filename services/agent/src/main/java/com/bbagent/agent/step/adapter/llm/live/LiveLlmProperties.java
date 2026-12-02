@@ -29,6 +29,11 @@ public class LiveLlmProperties {
     private String httpReferer;
     private String xTitle;
     private boolean allowOpenRouter;
+    private boolean syntheticSmokeProfile;
+
+    void setSyntheticSmokeProfile(boolean syntheticSmokeProfile) {
+        this.syntheticSmokeProfile = syntheticSmokeProfile;
+    }
 
     public double resolvedTemperature() {
         if (Double.isNaN(temperature) || temperature < 0.0) {

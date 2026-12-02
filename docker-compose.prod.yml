@@ -97,6 +97,7 @@ services:
   voice:
     environment:
       VOICE_PROVIDER: local
+      VOICE_ALLOW_EXTERNAL_SMOKE: "false"
       HF_HUB_OFFLINE: "1"
       WHISPER_MODEL: /models/${WHISPER_MODEL:-small}
     volumes: !override

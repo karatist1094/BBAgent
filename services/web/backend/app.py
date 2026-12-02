@@ -810,7 +810,7 @@ async def voice_transcribe(request: Request):
             res = await client.post(
                 VOICE_URL,
                 files={"file": ("voice", content, content_type)},
-                headers={"X-Request-ID": req_id},
+                headers={"X-Request-ID": req_id, "X-BBAgent-Audio-Scope": "bank-local"},
             )
     except httpx.TimeoutException:
         logger.warning("Voice upstream timed out bytes=%d mime=%s", len(content), content_type)
@@ -847,7 +847,11 @@ async def _voice_events(content: bytes, content_type: str, req_id: str):
             httpx.AsyncClient(timeout=VOICE_TIMEOUT, trust_env=False) as client,
             client.stream(
                 "POST", VOICE_URL, files={"file": ("voice", content, content_type)},
-                headers={"X-Request-ID": req_id, "Accept": "application/x-ndjson"},
+                headers={
+                    "X-Request-ID": req_id,
+                    "X-BBAgent-Audio-Scope": "bank-local",
+                    "Accept": "application/x-ndjson",
+                },
             ) as response,
         ):
             response.raise_for_status()

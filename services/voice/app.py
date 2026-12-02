@@ -32,6 +32,7 @@ logger = logging.getLogger("bbagent.voice")
 
 MAX_UPLOAD_BYTES = int(os.getenv("VOICE_MAX_UPLOAD_BYTES", str(10 * 1024 * 1024)))
 VOICE_PROVIDER = os.getenv("VOICE_PROVIDER", "local").strip().lower()
+ALLOW_EXTERNAL_SMOKE = os.getenv("VOICE_ALLOW_EXTERNAL_SMOKE", "false").strip().lower() == "true"
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
 OPENROUTER_STT_MODEL = os.getenv("OPENROUTER_STT_MODEL", "openai/whisper-large-v3").strip()
 OPENROUTER_TRANSCRIPTIONS_URL = "https://openrouter.ai/api/v1/audio/transcriptions"
@@ -70,6 +71,8 @@ async def lifespan(app: FastAPI):
     if VOICE_PROVIDER not in {"local", "openrouter"}:
         raise RuntimeError("VOICE_PROVIDER must be local or openrouter")
     if VOICE_PROVIDER == "openrouter":
+        if not ALLOW_EXTERNAL_SMOKE:
+            raise RuntimeError("External speech recognition requires separate synthetic smoke opt-in")
         if not OPENROUTER_API_KEY or not OPENROUTER_STT_MODEL:
             raise RuntimeError("OpenRouter transcription requires an API key and a model")
         yield
@@ -292,6 +295,10 @@ async def _stream_transcription(payload: bytes):
 
 @app.post("/transcribe", response_model=TranscribeResponse)
 async def transcribe(request: Request):
+    if VOICE_PROVIDER == "openrouter" and (
+        not ALLOW_EXTERNAL_SMOKE or request.headers.get("X-BBAgent-Audio-Scope") != "synthetic-smoke"
+    ):
+        raise HTTPException(503, "Bank recordings require local speech recognition")
     payload = await _parse_audio(request)
     if "application/x-ndjson" in request.headers.get("accept", ""):
         return StreamingResponse(

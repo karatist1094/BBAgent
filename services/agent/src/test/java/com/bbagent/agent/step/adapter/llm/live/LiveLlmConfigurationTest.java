@@ -6,6 +6,7 @@ import com.bbagent.agent.step.application.port.LlmPrompt;
 import com.bbagent.agent.step.application.port.LlmRawOutput;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.jackson.autoconfigure.JacksonAutoConfiguration;
@@ -22,6 +23,19 @@ class LiveLlmConfigurationTest {
             .withInitializer(new ConfigDataApplicationContextInitializer())
             .withConfiguration(AutoConfigurations.of(JacksonAutoConfiguration.class))
             .withUserConfiguration(LiveLlmConfiguration.class, FakeLlmClient.class);
+
+    @ParameterizedTest
+    @CsvSource({
+            "openrouter-smoke, 127.0.0.1, true",
+            "openrouter-smoke, 0.0.0.0, false",
+            "live, 127.0.0.1, false",
+            "'live,openrouter-smoke', 127.0.0.1, false"
+    })
+    void enablesExternalSmokeOnlyInTheLoopbackSmokeProfile(String profiles, String address, boolean enabled) {
+        baseRunner.withPropertyValues("spring.profiles.active=" + profiles, "server.address=" + address)
+                .run(context -> assertThat(context.getBean(LiveLlmProperties.class).isSyntheticSmokeProfile())
+                        .isEqualTo(enabled));
+    }
 
     @ParameterizedTest
     @ValueSource(strings = {"timeout-ms", "connect-timeout-ms"})
