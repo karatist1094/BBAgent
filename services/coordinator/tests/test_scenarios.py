@@ -32,7 +32,7 @@ def test_s1_balance_end_to_end(session_factory, settings) -> None:
         agent_calls.append(body)
         if len(agent_calls) == 1:
             assert body["observations"] == []
-            assert "cancel_draft" in body["allowed_actions"]
+            assert set(body["allowed_actions"]) == {"bank_read", "clarify", "answer"}
             return httpx.Response(
                 200,
                 json={
@@ -751,7 +751,7 @@ def test_textual_cancel_revokes_otp_and_is_idempotent(session_factory, settings)
             ),
             settings,
         )
-        # Textual cancel "Отмени" arrives
+        # Textual decline "Нет" cancels the draft.
         process_incoming_event(
             session,
             "ui.commands",
@@ -760,7 +760,7 @@ def test_textual_cancel_revokes_otp_and_is_idempotent(session_factory, settings)
                 event_type="ChatSubmitted",
                 run_id="run-tc",
                 trace_id="trace-tc",
-                payload={"command_id": "c-tc-5", "owner_id": "u1", "message": "Отмени"},
+                payload={"command_id": "c-tc-5", "owner_id": "u1", "message": "Нет"},
             ),
             settings,
         )

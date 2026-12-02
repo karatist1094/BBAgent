@@ -3,10 +3,11 @@ from __future__ import annotations
 import json
 import logging
 import re
+from datetime import timedelta
 from typing import Any
 
 from pydantic import ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import JSON, cast, func, select
 from sqlalchemy.orm import Session
 
 from mx_projection import RUN_STATE
@@ -20,10 +21,11 @@ from .observations import (
     draft_result_to_card,
     rules_found_to_observation,
 )
+from .scenario import action_fingerprint, allowed_actions, continues_previous, current_scenario, permits, public_text
 from .schemas import (
-    MVP_ALLOWED_ACTIONS,
     KafkaEnvelope,
     StepRequest,
+    StepResponse,
     make_envelope,
     scrub_secrets,
 )
@@ -102,6 +104,9 @@ def _enqueue_outbox(
 def _is_textual_cancel(message: str) -> bool:
     normalized = re.sub(r"[^\w\s-]+", "", message.lower()).strip()
     return normalized in {
+        "нет",
+        "нет спасибо",
+        "не надо",
         "отмени",
         "отмена",
         "отменить",
@@ -126,7 +131,7 @@ def _build_trace(run: RunRecord) -> list[dict[str, Any]]:
         content = str(item.get("content") or "")
         entry: dict[str, Any]
         if role == "user":
-            entry = {"operation": "ChatSubmitted", "outcome": content[:200], "status": "COMPLETED"}
+            entry = {"operation": "ChatSubmitted", "outcome": "Запрос получен", "status": "COMPLETED"}
         elif role == "step":
             action = str(item.get("action") or "step")
             args = item.get("arguments")
@@ -141,6 +146,8 @@ def _build_trace(run: RunRecord) -> list[dict[str, Any]]:
             continue
         if item.get("step_id"):
             entry["step_id"] = str(item["step_id"])
+        if item.get("recorded_at"):
+            entry["at"] = item["recorded_at"]
         trace.append(entry)
     return trace
 
@@ -253,7 +260,9 @@ def _build_sources(
     seen_ids: set[str] = set()
 
     def _add(item: dict[str, Any] | None) -> None:
-        if item and item.get("id") and item["id"] not in seen_ids:
+        if (len(sources) < 10 and item and item.get("id") and item["id"] not in seen_ids
+                and all(public_text(value, scrub_secrets) is not None
+                        for value in item.values() if isinstance(value, str))):
             seen_ids.add(item["id"])
             sources.append(item)
 
@@ -324,6 +333,8 @@ def _build_sources(
                                 "id": str(rule["rule_id"]),
                                 "type": "rule",
                                 "label": str(rule.get("title") or rule["rule_id"]),
+                                "version": str(rule.get("version") or ""),
+                                "source_ref": str(rule.get("source") or ""),
                                 "purpose": str(rule.get("excerpt") or ""),
                                 "step_id": step_id,
                                 "operation": "SearchRules",
@@ -372,6 +383,8 @@ def _build_sources(
                             "id": ref_str,
                             "type": "rule",
                             "label": str(rule.get("title") or ref_str),
+                            "version": str(rule.get("version") or ""),
+                            "source_ref": str(rule.get("source") or ""),
                             "purpose": str(rule.get("excerpt") or ""),
                             "step_id": step_id,
                             "operation": "SearchRules",
@@ -483,13 +496,6 @@ def _emit_run_updated(
     )
 
 
-def _allowed_actions(settings: Settings) -> list[str]:
-    actions = list(MVP_ALLOWED_ACTIONS)
-    if settings.allow_cancel_draft_action:
-        actions.append("cancel_draft")
-    return actions
-
-
 def _trim_context_to_budget(
     message: str,
     history: list[dict[str, Any]],
@@ -544,6 +550,30 @@ def _enqueue_next_step(
     trace_id: str,
     causation_id: str | None,
 ) -> str | None:
+    if utcnow() >= run.created_at + timedelta(seconds=settings.run_deadline_seconds):
+        run.state = "FAILED"
+        run.current_step_id = None
+        _emit_run_updated(
+            session, run, settings=settings, trace_id=trace_id, causation_id=causation_id,
+            rejection="Время запроса истекло. Начните новый запрос.",
+        )
+        return None
+
+    raw_history = [
+        {key: value for key, value in item.items() if key not in {"recorded_at", "fingerprint"}}
+        for item in _loads_list(run.history_json)[-50:]
+    ]
+    raw_observations = _loads_list(run.observations_json)[-20:]
+    scenario = current_scenario(run.active_message, raw_history, raw_observations)
+    if scenario == "blocked":
+        run.state = "WAITING_CLARIFICATION"
+        run.current_step_id = None
+        _emit_run_updated(
+            session, run, settings=settings, trace_id=trace_id, causation_id=causation_id,
+            message="Что нужно сделать: проверить остаток, найти операцию, подготовить платёж или объяснить правило?",
+        )
+        return None
+
     if run.step_count >= settings.max_steps_per_run:
         run.state = "FAILED"
         run.current_step_id = None
@@ -562,13 +592,11 @@ def _enqueue_next_step(
     used = session.scalar(select(func.coalesce(func.sum(func.length(StepRecord.request_json)), 0))
                           .where(StepRecord.run_id == run.run_id))
     remaining = settings.max_run_prompt_chars - used
-    action_names = _allowed_actions(settings)
+    action_names = allowed_actions(scenario, raw_observations)
     request_metadata = {
         "schema_version": 1, "run_id": run.run_id, "step_id": step_id, "trace_id": trace_id,
         "allowed_actions": action_names,
     }
-    raw_history = _loads_list(run.history_json)[-50:]
-    raw_observations = _loads_list(run.observations_json)[-20:]
     history, observations = _trim_context_to_budget(
         run.active_message,
         raw_history,
@@ -619,7 +647,7 @@ def _enqueue_next_step(
 
 def _append_history(run: RunRecord, item: dict[str, Any]) -> None:
     history = _loads_list(run.history_json)
-    history.append(scrub_secrets(item))
+    history.append(scrub_secrets(item | {"recorded_at": utcnow().isoformat()}))
     run.history_json = _dumps(history[-50:])
 
 
@@ -722,7 +750,7 @@ def _handle_chat_submitted(
     if run is None:
         initial_history: list[dict[str, Any]] = []
         initial_observations: list[dict[str, Any]] = []
-        if prev_run is not None:
+        if prev_run is not None and (continues_previous(message) or prev_run.state == "WAITING_CLARIFICATION"):
             initial_history = _loads_list(prev_run.history_json)[-49:]
             initial_observations = _loads_list(prev_run.observations_json)[-20:]
 
@@ -741,6 +769,15 @@ def _handle_chat_submitted(
         )
         session.add(run)
         session.flush()
+
+        if prev_run is not None and prev_run.state == "WAITING_CONFIRMATION" and re.match(r"^да(?:\b|$)", message, re.I):
+            run.state = "COMPLETED"
+            answer = "Для подтверждения откройте карточку платежа и нажмите «Подписать и отправить» после ввода кода."
+            _append_history(run, {"role": "user", "content": message})
+            _append_history(run, {"role": "assistant", "content": answer})
+            _emit_run_updated(session, run, settings=settings, trace_id=envelope.trace_id,
+                              causation_id=envelope.event_id, message=answer)
+            return
 
         if is_cancel and prev_run is not None:
             _append_history(run, {"role": "user", "content": message})
@@ -1037,17 +1074,25 @@ def _handle_agent_decision(
 ) -> None:
     payload = envelope.payload
     step_id = str(payload.get("step_id", ""))
-    action = str(payload.get("action", ""))
-    arguments = payload.get("arguments") or {}
-    evidence = payload.get("evidence") or []
-
     run = session.get(RunRecord, envelope.run_id)
     if run is None or run.state != "RUNNING" or run.current_step_id != step_id:
         logger.info("Ignoring stale AgentDecision run_id=%s step_id=%s", envelope.run_id, step_id)
         return
 
-    if action not in _allowed_actions(settings):
-        logger.warning("Rejected disallowed agent action=%s step_id=%s", action, step_id)
+    step = session.get(StepRecord, step_id)
+    history = _loads_list(run.history_json)
+    observations = _loads_list(run.observations_json)
+    scenario = current_scenario(run.active_message, history, observations)
+    try:
+        if step is None:
+            raise ValueError("missing step")
+        request = StepRequest.model_validate_json(step.request_json)
+        decision = StepResponse.model_validate(payload).validate_for_request(request)
+        action, arguments, evidence = decision.action, decision.arguments, decision.evidence
+        if not permits(scenario, action, arguments, observations):
+            raise ValueError("operation outside scenario")
+    except ValueError:
+        logger.warning("Rejected out-of-scope or invalid decision step_id=%s", step_id)
         run.state = "FAILED"
         run.current_step_id = None
         _emit_run_updated(
@@ -1056,15 +1101,25 @@ def _handle_agent_decision(
             settings=settings,
             trace_id=envelope.trace_id,
             causation_id=envelope.event_id,
-            rejection=f"Недопустимое действие агента: {action}",
+            rejection="Действие недоступно для этого запроса. Уточните банковскую задачу.",
         )
         return
 
-    step = session.get(StepRecord, step_id)
-    if step is not None:
-        step.status = "DECIDED"
-        if step.decision_json is None:
-            step.decision_json = _dumps(payload)
+    fingerprint = None
+    if action in {"bank_read", "search_rules", "draft"}:
+        fingerprint = action_fingerprint(action, arguments, observations)
+        if any(item.get("fingerprint") == fingerprint for item in history):
+            run.state = "FAILED"
+            run.current_step_id = None
+            _emit_run_updated(
+                session, run, settings=settings, trace_id=envelope.trace_id, causation_id=envelope.event_id,
+                rejection="Повтор действия не дал новых данных. Уточните запрос или проверьте состояние платежа.",
+            )
+            return
+
+    step.status = "DECIDED"
+    if step.decision_json is None:
+        step.decision_json = _dumps(decision.model_dump())
 
     run.current_step_id = None
     _append_history(
@@ -1074,16 +1129,22 @@ def _handle_agent_decision(
             "content": f"Шаг {run.step_count}: {action}",
             "step_id": step_id,
             "action": action,
-            "arguments": arguments,
+            "arguments": arguments if action in {"bank_read", "draft", "search_rules"} else None,
             "evidence": evidence,
         },
     )
+    if fingerprint:
+        recorded = _loads_list(run.history_json)
+        recorded[-1]["fingerprint"] = fingerprint
+        run.history_json = _dumps(recorded)
 
     if action == "bank_read":
         operation = arguments["operation"]
         command_type = _BANK_READ_TO_COMMAND[operation]
         command_id = f"cmd-{step_id}"
         filters = {k: v for k, v in (arguments.get("filters") or {}).items() if v is not None}
+        if operation in {"find_counterparty", "get_transactions"}:
+            filters["limit"] = min(filters.get("limit", 10), 10)
         if command_type == "PaymentStatus":
             cmd_payload: dict[str, Any] = {
                 "command_id": command_id,
@@ -1123,7 +1184,7 @@ def _handle_agent_decision(
 
     if action == "search_rules":
         command_id = f"cmd-{step_id}"
-        cmd_payload = {"command_id": command_id, "query": arguments["query"]}
+        cmd_payload = {"command_id": command_id, "query": arguments.get("rule_id") or arguments["query"]}
         if arguments.get("rule_id"):
             cmd_payload["rule_id"] = arguments["rule_id"]
         if arguments.get("rule_version"):
@@ -1187,24 +1248,8 @@ def _handle_agent_decision(
         )
         return
 
-    if action == "cancel_draft":
-        command_id = f"cmd-{step_id}"
-        draft_id = str(arguments["draft_id"])
-        _issue_cancel_draft(
-            session,
-            run,
-            settings=settings,
-            trace_id=envelope.trace_id,
-            causation_id=envelope.event_id,
-            command_id=command_id,
-            payment_id=draft_id,
-            draft_version=run.draft_version or 1,
-            step_id=step_id,
-        )
-        return
-
     if action == "clarify":
-        question = str(arguments["question"])
+        question = public_text(arguments["question"], scrub_secrets) or "Уточните параметры банковской операции."
         choices = _build_choices(run, arguments)
         run.state = "WAITING_CLARIFICATION"
         _append_history(
@@ -1222,12 +1267,16 @@ def _handle_agent_decision(
             trace_id=envelope.trace_id,
             causation_id=envelope.event_id,
             message=question,
-            choices=choices or None,
+            choices=choices[:5] or None,
         )
         return
 
     if action == "answer":
-        text = str(arguments["text"])
+        text = public_text(arguments["text"], scrub_secrets)
+        if text is None:
+            arguments = {"text": "Не удалось подтвердить ответ. Уточните запрос."}
+            text = arguments["text"]
+            evidence = []
         run.state = "COMPLETED"
         _append_history(
             run,
@@ -1244,7 +1293,7 @@ def _handle_agent_decision(
             step_id,
         )
         forecast = _build_forecast(run, arguments, sources)
-        next_step = str(arguments["next_step"]).strip() if arguments.get("next_step") else None
+        next_step = public_text(arguments["next_step"].strip(), scrub_secrets) if arguments.get("next_step") else None
         balance_result: dict[str, Any] | None = None
         for obs in reversed(_loads_list(run.observations_json)):
             if not isinstance(obs, dict):
@@ -1375,6 +1424,9 @@ def _handle_bank_result(
 
         command_id = payload.get("command_id")
         pending_cmd = session.get(PendingCommand, command_id) if isinstance(command_id, str) else None
+        if pending_cmd is not None and (pending_cmd.run_id != run.run_id
+                                       or pending_cmd.command_type != "PaymentStatus"):
+            return
         is_agent_step_query = (
             pending_cmd is not None
             and pending_cmd.status == "PENDING"
@@ -1430,6 +1482,9 @@ def _handle_bank_result(
         logger.info("Ignoring unexpected/duplicate BankResult command_id=%s", command_id)
         return
 
+    if (pending_cmd.run_id != envelope.run_id or pending_cmd.command_type != operation
+            or pending_cmd.target_topic != settings.bank_commands_topic):
+        return
     run = session.get(RunRecord, pending_cmd.run_id)
     if run is None:
         return
@@ -1587,6 +1642,9 @@ def _handle_rules_found(
         logger.info("Ignoring unexpected/duplicate RulesFound command_id=%s", command_id)
         return
 
+    if (pending_cmd.run_id != envelope.run_id or pending_cmd.command_type != "SearchRules"
+            or pending_cmd.target_topic != settings.knowledge_commands_topic):
+        return
     run = session.get(RunRecord, pending_cmd.run_id)
     if run is None:
         return
@@ -1604,6 +1662,50 @@ def _handle_rules_found(
             trace_id=envelope.trace_id,
             causation_id=envelope.event_id,
         )
+
+
+def recover_expired_runs(session: Session, settings: Settings) -> None:
+    now = utcnow()
+    deadline = timedelta(seconds=settings.run_deadline_seconds)
+    command_timeout = timedelta(seconds=settings.command_timeout_seconds)
+    deadline_runs = session.scalars(
+        select(RunRecord).where(RunRecord.state == "RUNNING", RunRecord.created_at <= now - deadline)
+        .order_by(RunRecord.created_at).with_for_update(skip_locked=True).limit(settings.outbox_batch_size)
+    ).all()
+    for run in deadline_runs:
+        pending_write = session.scalar(select(PendingCommand.command_id).where(
+            PendingCommand.run_id == run.run_id, PendingCommand.status == "PENDING",
+            PendingCommand.command_type.in_(("CreateDraft", "EditDraft", "CancelDraft")),
+        ).limit(1))
+        run.state = "FAILED"
+        run.current_step_id = None
+        message = ("Банк ещё не подтвердил состояние черновика. Проверьте этот запрос перед повтором."
+                   if pending_write else "Время запроса истекло. Начните новый запрос.")
+        _emit_run_updated(session, run, settings=settings, trace_id=run.trace_id,
+                          causation_id=None, rejection=message)
+
+    pending = session.scalars(
+        select(PendingCommand).join(RunRecord, RunRecord.run_id == PendingCommand.run_id)
+        .where(RunRecord.state == "RUNNING", RunRecord.created_at > now - deadline,
+               PendingCommand.status == "PENDING", PendingCommand.created_at <= now - command_timeout)
+        .order_by(PendingCommand.created_at).with_for_update(of=PendingCommand, skip_locked=True)
+        .limit(settings.outbox_batch_size)
+    ).all()
+    for command in pending:
+        state = json.loads(command.payload_json) if command.payload_json else {}
+        if state.get("recovery_sent"):
+            continue
+        original = session.scalar(
+            select(OutboxEvent).where(OutboxEvent.topic == command.target_topic,
+                                      OutboxEvent.partition_key == command.run_id,
+                                      cast(OutboxEvent.payload_json, JSON)["payload"]["command_id"].as_string()
+                                      == command.command_id)
+            .order_by(OutboxEvent.id).limit(1)
+        )
+        if original is not None and original.published:
+            original.published = False
+            state["recovery_sent"] = True
+            command.payload_json = _dumps(state)
 
 
 def process_incoming_event(

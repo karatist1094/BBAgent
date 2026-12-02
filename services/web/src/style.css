@@ -325,4 +325,8 @@ footer > .error { margin-bottom: 8px; }
 .mx-report { display: grid; gap: 6px; margin-block: 8px 12px; overflow-wrap: anywhere; }
 .mx-report :is(h3, h4, p) { margin: 0; }
 .mx-entry { display: grid; gap: 4px; padding: 10px; border: 1px solid var(--outline-variant); border-radius: 8px; }
+.mx-entry .status[data-mx-status="RJCT"] { background: var(--error-container); color: var(--error); }
+.mx-entry .status:is([data-mx-status="PDNG"], [data-mx-status="PART"]) { background: #ffdf9e; color: #3d2c00; }
+.mx-warning { color: var(--error); }
+.recipient-warning { background: #fff3cd; color: #694b00; border: 1px solid #e6c45b; border-radius: 8px; padding: 10px 12px; }
 .voice-preview { margin-block: 4px 8px; padding-inline-start: 10px; border-inline-start: 2px solid var(--outline); }

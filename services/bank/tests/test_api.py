@@ -525,14 +525,17 @@ def test_draft_rejected_for_insufficient_funds_at_signature(client: TestClient) 
     assert balance["balance"] == "800.00"
 
 
-def test_fault_injection_clock_reset_and_public_admin_controls(client: TestClient) -> None:
+@pytest.mark.parametrize("failure_status", [500, 503])
+def test_fault_injection_clock_reset_and_public_admin_controls(
+    client: TestClient, failure_status: int
+) -> None:
     clock = client.post("/admin/clock", headers=admin_headers(), json={"today": "2026-12-01"})
     fault = client.post(
         "/admin/faults",
         headers=admin_headers(),
         json={
             "operation": "clients.get",
-            "statusCode": 503,
+            "statusCode": failure_status,
             "count": 1,
             "message": "Simulated outage",
         },
@@ -543,7 +546,7 @@ def test_fault_injection_clock_reset_and_public_admin_controls(client: TestClien
 
     assert clock.json() == {"today": "2026-12-01"}
     assert fault.status_code == 200
-    assert failed.status_code == 503
+    assert failed.status_code == failure_status
     assert failed.json()["message"] == "Simulated outage"
     assert recovered.status_code == 200
     assert reset.json()["today"] == "2026-11-24"

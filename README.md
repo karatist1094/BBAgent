@@ -54,19 +54,18 @@
 - Результаты инструментов считаются недоверенными данными (защита от prompt injection).
 - Синтетические данные, маскирование реквизитов в логах, журнал аудита.
 
-## Запуск текстового стенда
+## Запуск синтетического стенда
 
-Из корня репозитория запустите `docker compose up -d --build --wait web coordinator_worker` и откройте http://127.0.0.1:8000. Compose запускает зависимые сервисы и сценарный FakeLLM. Для прогона с рабочей моделью используются параметры защищённого контура. Голосовой сервис запускается отдельно командой `docker compose up -d --build voice`.
-
-Для теста с OpenRouter задайте `OPENROUTER_API_KEY` в локальном `.env` или окружении. Для фикстур организаторов сначала требуется их разрешение на внешнюю обработку. Используйте отдельную конфигурацию Compose для обоих сервисов.
+В `.env` задайте `OPENROUTER_API_KEY`. Один ключ используется для чата, проверки ответов, эмбеддингов правил, распознавания документов, распознавания и озвучивания речи.
 
 ```sh
-docker compose -f docker-compose.yml -f docker-compose.openrouter.yml up -d --build --wait web coordinator_worker voice
+docker compose up -d --build --wait web coordinator_worker voice
 ```
 
 В OpenRouter overlay чат по умолчанию использует `deepseek/deepseek-v4.1-flash-1017`, распознавание речи — `openai/whisper-large-v3`. Модели задаются через `OPENROUTER_CHAT_MODEL` и `OPENROUTER_STT_MODEL`. Обе интеграции требуют маршрут с Zero Data Retention. Подробности об отправляемых данных и защищённом запуске есть в [описании архитектуры](docs/production-architecture-and-llm-security.md#data-sent-to-inference-services).
+Откройте http://127.0.0.1:8000. Конфигурация приёмки изолирует стенд и публикует только loopback-порт Web. FakeLLM входит в конфигурацию CI.
 
-[План приёмки](docs/technical-completion-and-acceptance-plan.md) · [Результаты сквозных проверок](docs/implementation-evidence-2026-12-02.md) · [Настройки рабочей модели](docs/production-architecture-and-llm-security.md)
+[Запуск и отчёт приёмки OpenRouter](docs/openrouter-acceptance.md) · [Защита данных](docs/production-architecture-and-llm-security.md)
 
 ## Документы
 

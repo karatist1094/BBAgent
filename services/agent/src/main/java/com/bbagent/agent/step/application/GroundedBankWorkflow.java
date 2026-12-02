@@ -41,6 +41,8 @@ final class GroundedBankWorkflow {
             "(?iuU)^(?:оплати|заплати)\\h+(?:сч[её]т\\h+)?(.{1,120}?)\\h+на\\h+"
                     + "(\\d{1,12}(?:\\h\\d{3}){0,3}(?:[.,]\\d{1,2})?)\\h+([a-z]{3})\\h+(за\\h+.{1,207})$");
     private static final String MONTH_NAMES = "январь|февраль|март|апрель|май|июнь|июль|август|сентябрь|октябрь|ноябрь|декабрь";
+    private static final Pattern TRANSACTION_PERIOD_FOLLOW_UP = Pattern.compile(
+            "(?iuU)^(?:а\\h+)?за\\h+(" + MONTH_NAMES + ")(?:\\h+(20[0-9]{2}))?[?!.]*$");
     private static final Pattern TRANSACTION_SEARCH = Pattern.compile(
             "(?iuU)^(?:найди|покажи)\\h+(последн(?:ий|юю)\\h+)?(?:плат[её]ж|операцию)\\h+(?:за|от|с|у|по)\\h+"
                     + "(.{1,120}?)(?:\\h+за\\h+(" + MONTH_NAMES + ")(?:\\h+(20[0-9]{2}))?)?[?!.]*$");
@@ -53,18 +55,70 @@ final class GroundedBankWorkflow {
     private static final Pattern AMOUNT_WITHOUT_RECIPIENT = Pattern.compile(
             "(?iuU)^(?:переведи|заплати|оплати)\\h+\\d{1,12}(?:[.,]\\d{1,2})?(?:\\h+[a-z]{3})?[?!.]*$");
     private static final String DOCUMENT_SELECTION = "повтори документ ";
+    private static final Pattern EXPLAIN_TRANSACTION = Pattern.compile("(?iuU)^объясни\\h+операцию\\h+([\\w-]{1,120})[.!?]*$");
 
     private GroundedBankWorkflow() {
     }
 
+    static StepResponse transactionPeriodFollowUp(StepRequest request, StepDecisionValidator decisions) {
+        Matcher period = TRANSACTION_PERIOD_FOLLOW_UP.matcher(request.getMessage().strip());
+        if (!period.matches()) {
+            return null;
+        }
+        BankReadArguments previous = decisions.previousTransactionSearch(request);
+        if (previous == null) {
+            return clarify(request, "Какие операции показать за этот месяц?", List.of(), List.of());
+        }
+        Observation latest = currentObservation(request);
+        if (latest != null && latest.getTransactions() != null) {
+            return transactionSearchResult(request, latest);
+        }
+
+        BankReadFilters original = previous.getFilters();
+        int month = List.of(MONTH_NAMES.split("\\|")).indexOf(period.group(1).toLowerCase(Locale.ROOT)) + 1;
+        YearMonth range;
+        if (period.group(2) != null) {
+            range = YearMonth.of(Integer.parseInt(period.group(2)), month);
+        } else if (original.getDateFrom() != null) {
+            range = YearMonth.of(LocalDate.parse(original.getDateFrom()).getYear(), month);
+        } else {
+            LocalDate asOf = bankDay(latest);
+            if (asOf == null) {
+                return latest == null
+                        ? read(request, BankReadOperation.LIST_ACCOUNTS, BankReadFilters.builder().build(), List.of())
+                        : clarify(request, "Укажите год для этого периода.", List.of(), List.of());
+            }
+            range = YearMonth.of(asOf.getYear() - (month > asOf.getMonthValue() ? 1 : 0), month);
+        }
+        BankReadFilters filters = original.toBuilder()
+                .dateFrom(range.atDay(1).toString()).dateTo(range.atEndOfMonth().toString()).cursor(null).build();
+        return read(request, BankReadOperation.GET_TRANSACTIONS, filters, List.of());
+    }
+
     static StepResponse sharedQueries(StepRequest request) {
         String message = request.getMessage().strip();
+        Matcher transaction = EXPLAIN_TRANSACTION.matcher(message);
+        if (transaction.matches()) {
+            return explainTransaction(request, transaction.group(1));
+        }
+        if (message.toLowerCase(Locale.ROOT).matches("(?s)^(?:почему|объясни|поясни).*")
+                && !request.getObservations().isEmpty()) {
+            Observation last = request.getObservations().getLast();
+            String commandId = text(last.getAdditionalFields(), "command_id");
+            if (commandId != null && request.getHistory().stream().anyMatch(item ->
+                    item.getStepId() != null && commandId.equals("cmd-" + item.getStepId()))) {
+                StepResponse explanation = explainObservation(request, last);
+                if (explanation != null) {
+                    return explanation;
+                }
+            }
+        }
         Matcher search = TRANSACTION_SEARCH.matcher(message);
         Matcher repeat = NAMED_REPEAT.matcher(message);
-        boolean latestSearch = search.matches() && search.group(1) != null;
+        boolean specificSearch = search.matches() && (search.group(1) != null || search.group(3) != null);
         boolean namedRepeat = repeat.matches();
         boolean selectedDocument = message.toLowerCase(Locale.ROOT).startsWith(DOCUMENT_SELECTION);
-        if (!latestSearch && !namedRepeat && !selectedDocument) {
+        if (!specificSearch && !namedRepeat && !selectedDocument) {
             return null;
         }
         Observation latest = currentObservation(request);
@@ -72,13 +126,30 @@ final class GroundedBankWorkflow {
                 && (request.getHistory().isEmpty() || !"user".equals(request.getHistory().getLast().getRole()))) {
             return null;
         }
-        if (latestSearch) {
+        if (specificSearch) {
             return searchTransactions(request, search, latest);
         }
         if (namedRepeat) {
             return repeatStep(request, repeat.group(2).strip(), repeat.group(1) != null, latest);
         }
         return selectedDocumentStep(request, message.substring(DOCUMENT_SELECTION.length()).strip(), latest);
+    }
+
+    private static StepResponse explainTransaction(StepRequest request, String id) {
+        for (Observation observation : request.getObservations().reversed()) {
+            if (observation.getTransactions() == null) {
+                continue;
+            }
+            for (Map<String, Object> row : observation.getTransactions()) {
+                if (List.of("document_id", "transaction_id", "id").stream().anyMatch(field -> id.equals(text(row, field)))) {
+                    return answer(request, "Источник — банковская выписка. %s · %s %s · %s. Назначение — «%s»."
+                            .formatted(detail(row, "date"), detail(row, "amount"), detail(row, "currency"),
+                                    detail(row, "counterparty_name"), detail(row, "purpose")),
+                            "Для проверки используйте запись из источника.", observation.getId());
+                }
+            }
+        }
+        return null;
     }
 
     static StepResponse decide(StepRequest request) {
@@ -94,12 +165,6 @@ final class GroundedBankWorkflow {
         Observation latest = currentObservation(request);
         Observation lastStored = request.getObservations().isEmpty() ? null : request.getObservations().getLast();
         boolean why = message.toLowerCase(Locale.ROOT).startsWith("почему");
-        if (why && lastStored != null) {
-            StepResponse explanation = explainObservation(request, lastStored);
-            if (explanation != null) {
-                return explanation;
-            }
-        }
         if (why && isRefusalEvidence(lastStored) || isRefusalEvidence(latest)) {
             StepResponse refusal = insufficientFunds(request, latest, why);
             if (refusal != null) {
@@ -148,6 +213,12 @@ final class GroundedBankWorkflow {
             return answer(request, "Не удалось %s. Причина по данным банка: %s.".formatted(what, reason),
                     text(facts, "next_step"), observation.getId());
         }
+        String displayStatus = text(facts, "display_status");
+        if ("payment_status".equals(observation.getKind()) && displayStatus != null) {
+            String message = "По последнему событию банка текущий статус — «" + displayStatus + "».";
+            return answer(request, reason == null ? message : message + " Причина по данным банка — " + reason + ".",
+                    text(facts, "next_step"), observation.getId());
+        }
         if (observation.candidatesOrEmpty().size() > 1) {
             return answer(request, "Банк нашёл несколько подходящих контрагентов. Я запросил выбор, чтобы не подставлять реквизиты другого получателя.",
                     "Выберите получателя из списка.", observation.getId());
@@ -155,6 +226,26 @@ final class GroundedBankWorkflow {
         if (observation.getTransactions() != null && observation.getTransactions().isEmpty()) {
             return answer(request, "Банк вернул пустой список по заданным параметрам. Подтверждённой операции для ответа или повтора нет.",
                     "Измените период или название контрагента.", observation.getId());
+        }
+        if (observation.getForecast() != null) {
+            return forecastResult(request, observation);
+        }
+        if (observation.getTransactions() != null) {
+            Map<String, Object> first = observation.getTransactions().getFirst();
+            return answer(request, "Я использовал банковскую выписку с фильтрами запроса. В результате %d операций. "
+                    .formatted(observation.getTransactions().size())
+                    + "Первая запись: %s · %s %s · %s · %s.".formatted(detail(first, "date"),
+                    detail(first, "amount"), detail(first, "currency"), detail(first, "counterparty_name"),
+                    detail(first, "purpose")), null, observation.getId());
+        }
+        Map<String, Object> draft = observation.getDraft();
+        if (draft != null && text(draft, "recipient") != null && text(draft, "amount") != null) {
+            String explanation = "Банк создал черновик для %s на %s %s. Назначение — «%s»."
+                    .formatted(detail(draft, "recipient"), detail(draft, "amount"), detail(draft, "currency"), detail(draft, "purpose"));
+            if (draft.get("recipient_account_check") instanceof Map<?, ?> check && "CHANGED".equals(check.get("status"))) {
+                explanation += " Счёт получателя отличается от счёта в предыдущем исполненном платеже.";
+            }
+            return answer(request, explanation + " Этот шаг только подготовил документ.", "Сверьте реквизиты в карточке.", observation.getId());
         }
         return null;
     }
@@ -184,16 +275,7 @@ final class GroundedBankWorkflow {
             return null;
         }
         if (latest != null && latest.getTransactions() != null) {
-            List<Map<String, Object>> rows = latest.getTransactions();
-            if (rows.isEmpty()) {
-                return answer(request, "По заданным параметрам операции не найдены.",
-                        "Измените период или название контрагента.", latest.getId());
-            }
-            List<String> descriptions = rows.stream().limit(5).map(row ->
-                    "%s · %s %s · %s · %s (документ %s)".formatted(
-                            detail(row, "date"), detail(row, "amount"), detail(row, "currency"),
-                            detail(row, "counterparty_name"), detail(row, "purpose"), detail(row, "document_id"))).toList();
-            return answer(request, String.join("\n", descriptions), null, latest.getId());
+            return transactionSearchResult(request, latest);
         }
         BankReadFilters.BankReadFiltersBuilder filters = BankReadFilters.builder().query(query)
                 .limit(search.group(1) == null ? 5 : 1);
@@ -215,26 +297,27 @@ final class GroundedBankWorkflow {
                 latest == null ? List.of() : List.of(latest.getId()));
     }
 
+    static StepResponse transactionSearchResult(StepRequest request, Observation latest) {
+        List<Map<String, Object>> rows = latest.getTransactions();
+        if (rows.isEmpty()) {
+            return answer(request, "По заданным параметрам операции не найдены.",
+                    "Измените период или название контрагента.", latest.getId());
+        }
+        List<String> descriptions = rows.stream().limit(5).map(row ->
+                "%s · %s %s · %s · %s (документ %s)".formatted(
+                        detail(row, "date"), detail(row, "amount"), detail(row, "currency"),
+                        detail(row, "counterparty_name"), detail(row, "purpose"), detail(row, "document_id"))).toList();
+        return answer(request, String.join("\n", descriptions), null, latest.getId());
+    }
+
     private static StepResponse fridayForecast(StepRequest request, Matcher forecast, Observation latest) {
         String currency = forecast.group(2).toUpperCase(Locale.ROOT);
         if (latest == null) {
             return read(request, BankReadOperation.LIST_ACCOUNTS,
                     BankReadFilters.builder().currency(currency).build(), List.of());
         }
-        Map<String, Object> prediction = latest.getForecast();
-        if (prediction != null) {
-            String expected = text(prediction, "projected_balance");
-            if (expected == null) {
-                return answer(request, "Для числового прогноза не хватает данных банка.",
-                        "Проверьте доступность остатков и будущих списаний.", latest.getId());
-            }
-            String answer = "К %s прогнозируется %s %s. Начальный остаток %s %s, поступления %s %s, списания %s %s."
-                    .formatted(detail(prediction, "target_date"), expected, currency, detail(prediction, "starting_balance"),
-                            currency, detail(prediction, "expected_inflows"), currency, detail(prediction, "expected_outflows"), currency);
-            String shortfall = text(prediction, "shortfall_amount");
-            String nextStep = shortfall != null && new BigDecimal(shortfall).signum() > 0
-                    ? "Для запрошенного платежа не хватает %s %s по данным прогноза.".formatted(shortfall, currency) : null;
-            return answer(request, answer, nextStep, latest.getId());
+        if (latest.getForecast() != null) {
+            return forecastResult(request, latest);
         }
         LocalDate asOf = bankDay(latest);
         String accountId = debitAccount(latest, currency);
@@ -245,6 +328,24 @@ final class GroundedBankWorkflow {
                 BankReadFilters.builder().accountId(accountId).currency(currency)
                         .targetDate(asOf.with(TemporalAdjusters.nextOrSame(DayOfWeek.FRIDAY)).toString())
                         .paymentAmount(forecast.group(1).replace(',', '.')).build(), List.of(latest.getId()));
+    }
+
+    static StepResponse forecastResult(StepRequest request, Observation observation) {
+        Map<String, Object> forecast = observation.getForecast();
+        String expected = text(forecast, "projected_balance");
+        String currency = text(forecast, "currency");
+        if (expected == null || currency == null) {
+            return answer(request, "Для числового прогноза не хватает данных банка.",
+                    "Проверьте доступность остатков и будущих списаний.", observation.getId());
+        }
+        String message = ("К %s прогнозируется %s %s. По данным банка: начальный остаток %s %s, "
+                + "поступления %s %s, списания %s %s.").formatted(detail(forecast, "target_date"), expected, currency,
+                detail(forecast, "starting_balance"), currency, detail(forecast, "expected_inflows"), currency,
+                detail(forecast, "expected_outflows"), currency);
+        String shortfall = text(forecast, "shortfall_amount");
+        String guidance = shortfall != null && shortfall.matches("\\d+(?:\\.\\d+)?") && new BigDecimal(shortfall).signum() > 0
+                ? "Для запрошенного платежа не хватает %s %s по данным прогноза.".formatted(shortfall, currency) : null;
+        return answer(request, message, guidance, observation.getId());
     }
 
     private static LocalDate bankDay(Observation observation) {
@@ -288,11 +389,13 @@ final class GroundedBankWorkflow {
 
     private static StepResponse paymentStep(StepRequest request, String payee, String currency, String purpose,
                                             BigDecimal amount, Observation latest) {
-        if (payee.isBlank()) {
-            return null;
-        }
         if (amount != null && amount.signum() <= 0) {
-            return clarify(request, "Сумма платежа должна быть больше нуля. Укажите корректную сумму.", List.of(), List.of());
+            return clarify(request, PaymentIntake.POSITIVE_AMOUNT_QUESTION, List.of(), List.of());
+        }
+        if (payee == null || payee.isBlank()) {
+            String question = amount == null ? PaymentIntake.AMOUNT_AND_RECIPIENT_QUESTION
+                    : currency == null ? PaymentIntake.PAYMENT_DETAILS : PaymentIntake.RECIPIENT_QUESTION;
+            return clarify(request, question, List.of(), List.of());
         }
         if (latest == null) {
             return read(request, BankReadOperation.FIND_COUNTERPARTY, BankReadFilters.builder().query(payee).build(), List.of());
@@ -313,16 +416,24 @@ final class GroundedBankWorkflow {
             if (currency == null) {
                 return clarify(request, PaymentIntake.CURRENCY_QUESTION, List.of(), evidence);
             }
+            if (currency.isEmpty()) {
+                return clarify(request, PaymentIntake.RUBLES_QUESTION, List.of(), evidence);
+            }
             if (purpose == null) {
                 return clarify(request, PaymentIntake.PURPOSE_QUESTION, List.of(), evidence);
             }
             return read(request, BankReadOperation.GET_BALANCE, BankReadFilters.builder().currency(currency).build(), evidence);
         }
-        if (amount == null || currency == null || purpose == null) {
+        if (amount == null || currency == null || currency.isEmpty() || purpose == null) {
             return null;
         }
         String accountId = debitAccount(latest, currency);
         if (accountId == null) {
+            if (latest.getAccounts() != null && latest.getAccounts().stream()
+                    .noneMatch(account -> currency.equals(text(account, "currency")))) {
+                return answer(request, "Банк не вернул счёт списания в валюте " + currency + ". Черновик не создан.",
+                        "Проверьте доступные счета или укажите другую валюту.", latest.getId());
+            }
             return null;
         }
         for (Observation candidate : request.getObservations().reversed()) {
