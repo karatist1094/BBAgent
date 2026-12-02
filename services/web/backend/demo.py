@@ -6,10 +6,10 @@ from pathlib import Path
 from uuid import uuid4
 
 TRANSACTIONS = [
-    dict(id="DOC-1042", date="2026-11-25", recipient="ООО «Ромашка»",
-         amount="1500.00", currency="BYN", purpose="Оплата поставки по счёту №42"),
-    dict(id="DOC-1050", date="2026-11-28", recipient="ООО «Агро-Плюс»",
-         amount="300.00", currency="BYN", purpose="Оплата поставки"),
+    {"id": "DOC-1042", "date": "2026-11-25", "recipient": "ООО «Ромашка»",
+         "amount": "1500.00", "currency": "BYN", "purpose": "Оплата поставки по счёту №42"},
+    {"id": "DOC-1050", "date": "2026-11-28", "recipient": "ООО «Агро-Плюс»",
+         "amount": "300.00", "currency": "BYN", "purpose": "Оплата поставки"},
 ]
 TRANSACTIONS += json.loads(Path(__file__).with_name('organizer_transactions.json').read_text(encoding='utf-8'))
 CANDIDATES = ["ООО «Агро-Плюс»", "ООО «Агро Сервис»"]
@@ -24,7 +24,7 @@ def run_demo(message, balance, previous):
 
     def result(answer, *steps, status="answered", **data):
         return dict(status=status, answer=answer, trace=[
-            dict(operation=operation, outcome=outcome) for operation, outcome in steps
+            {"operation": operation, "outcome": outcome} for operation, outcome in steps
         ], **data)
 
     if previous and previous.get("pending_message") and not any(
@@ -40,11 +40,11 @@ def run_demo(message, balance, previous):
                       ("GET /balance", f"{balance:.2f} BYN"),
                       ("GET /documents", "Ожидаемая аренда: 700 BYN"),
                       ("Расчёт", f"{balance:.2f} − 700.00 = {balance-expense:.2f} BYN"),
-                      forecast=dict(currency="BYN", balance=f"{balance:.2f}", incoming="0.00",
-                                    outgoing="700.00", expected=f"{balance-expense:.2f}",
-                                    horizon="До 4 декабря 2026",
-                                    assumptions=["Ожидаемая аренда составит 700 BYN."],
-                                    gaps=["Подтверждённых данных о будущих поступлениях нет."]))
+                      forecast={"currency": "BYN", "balance": f"{balance:.2f}", "incoming": "0.00",
+                                    "outgoing": "700.00", "expected": f"{balance-expense:.2f}",
+                                    "horizon": "До 4 декабря 2026",
+                                    "assumptions": ["Ожидаемая аренда составит 700 BYN."],
+                                    "gaps": ["Подтверждённых данных о будущих поступлениях нет."]})
     if "баланс" in query or "сколько" in query or "остаток" in query:
         return result(f"Доступно {balance:.2f} BYN на расчётном счёте.",
                       ("GET /balance", f"{balance:.2f} BYN"))
@@ -56,7 +56,7 @@ def run_demo(message, balance, previous):
                       ("Разбор запроса", "Не определено банковское действие"), status="clarify")
     if "агро" in query and not any(name.lower() in query for name in CANDIDATES):
         return result("Нашёл двух получателей. Кого выбрать?", ("GET /counterparties", "Два совпадения"),
-                      status="clarify", choices=[dict(label=name, message=f"{message} — {name}") for name in CANDIDATES])
+                      status="clarify", choices=[{"label": name, "message": f"{message} — {name}"} for name in CANDIDATES])
     recipient = next((name for name in CANDIDATES if name.lower() in query), None)
     recipient = recipient or next((
         item["recipient"] for item in TRANSACTIONS[2:]
@@ -97,7 +97,7 @@ def run_demo(message, balance, previous):
                   *steps, ("GET /balance", f"{balance:.2f} BYN"),
                   ("POST /documents", "Черновик сохранён"), status="waiting_confirmation",
                   sources=[source] if repeat else [],
-                  payment=dict(id=str(uuid4()), version=1, recipient=recipient, account=next((item["account"] for item in sources if "account" in item), "DEMO •••• 1042"),
-                               purpose=purpose, amount=f"{amount:.2f}", fee="0.00", total=f"{amount:.2f}",
-                               currency="BYN", reserve=f"{reserve:.2f}"))
+                  payment={"id": str(uuid4()), "version": 1, "recipient": recipient, "account": next((item["account"] for item in sources if "account" in item), "DEMO •••• 1042"),
+                               "purpose": purpose, "amount": f"{amount:.2f}", "fee": "0.00", "total": f"{amount:.2f}",
+                               "currency": "BYN", "reserve": f"{reserve:.2f}"})
 

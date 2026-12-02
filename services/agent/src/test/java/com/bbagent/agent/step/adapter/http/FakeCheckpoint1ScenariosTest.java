@@ -17,6 +17,8 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 
+import java.util.List;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItem;
@@ -61,6 +63,31 @@ class FakeCheckpoint1ScenariosTest {
                         .contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("auth_invalid_credentials"));
+        assertThat(llm.callCount()).isZero();
+    }
+
+    @Test
+    void unknownRequestsAndIncompleteDebitsDoNotReadAccounts() throws Exception {
+        mvc.perform(step(minimalRequest("unsupported", "удали базу", "answer", "bank_read")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("answer"))
+                .andExpect(jsonPath("$.arguments.text", containsString("управление базой недоступны")));
+        mvc.perform(step(minimalRequest("debit", "спиши 1500 рублей", "answer", "clarify", "bank_read", "draft")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("clarify"))
+                .andExpect(jsonPath("$.arguments.question", containsString("получателя и валюту")));
+    }
+
+    @Test
+    void shorthandAndReviewedDocumentsLookUpTheRecipientBeforeDrafting() throws Exception {
+        for (String message : List.of("ООО Ромашка, BYN 123 jgkfnbnm",
+                "Получатель: ООО Ромашка\nСумма: 123.00\nВалюта: BYN\nНазначение: Услуги")) {
+            mvc.perform(step(minimalRequest("payment_intake", message, "bank_read", "clarify", "answer", "draft")))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.action").value("bank_read"))
+                    .andExpect(jsonPath("$.arguments.operation").value("find_counterparty"))
+                    .andExpect(jsonPath("$.arguments.filters.query").value("ООО Ромашка"));
+        }
         assertThat(llm.callCount()).isZero();
     }
 
@@ -202,7 +229,8 @@ class FakeCheckpoint1ScenariosTest {
         mvc.perform(step(observationRequest("05-s5-balance-sufficient-2000").toString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.action").value("draft"))
-                .andExpect(jsonPath("$.arguments.amount").value("1500.00"));
+                .andExpect(jsonPath("$.arguments.amount").value("1500.00"))
+                .andExpect(jsonPath("$.arguments.min_balance").value("500.00"));
 
         mvc.perform(step(observationRequest("06-s5-balance-insufficient-1999").toString()))
                 .andExpect(status().isOk())
@@ -240,6 +268,8 @@ class FakeCheckpoint1ScenariosTest {
                 .andExpect(jsonPath("$.action").value("clarify"))
                 .andExpect(jsonPath("$.arguments.candidate_ids[0]").value("cp_agro_1"))
                 .andExpect(jsonPath("$.arguments.candidate_ids[1]").value("cp_agro_2"))
+                .andExpect(jsonPath("$.arguments.options[0]").value("Агро-Плюс"))
+                .andExpect(jsonPath("$.arguments.options[1]").value("Агро Сервис"))
                 .andExpect(jsonPath("$.evidence[0]").value("obs_cp_agro"));
     }
 
@@ -327,6 +357,256 @@ class FakeCheckpoint1ScenariosTest {
                 .andExpect(jsonPath("$.action").value("answer"))
                 .andExpect(jsonPath("$.arguments.text", containsString("условный")))
                 .andExpect(jsonPath("$.arguments.assumptions").isNotEmpty());
+    }
+
+    @Test
+    void rejectsNegativeAndZeroAmountsBeforeAnyBankCall() throws Exception {
+        mvc.perform(step(minimalRequest("neg_1", "Оплати счёт ООО Ромашка на -150 BYN за услуги",
+                        "bank_read", "draft", "clarify", "answer")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("answer"))
+                .andExpect(jsonPath("$.arguments.text", containsString("-150.00 BYN")))
+                .andExpect(jsonPath("$.arguments.next_step").isNotEmpty());
+
+        mvc.perform(step(minimalRequest("zero_1", "Переведи ООО Ромашка 0 BYN",
+                        "bank_read", "draft", "clarify")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("clarify"))
+                .andExpect(jsonPath("$.arguments.question", containsString("больше нуля")));
+    }
+
+    @Test
+    void routesStatementSearchAnalyticsAndEmptyResultsWithoutFallingBackToBalance() throws Exception {
+        // S2 filtered incoming by counterparty and month
+        mvc.perform(step(minimalRequest("s2_1", "Покажи поступления от Агро-Плюс за ноябрь",
+                        "bank_read", "answer")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("bank_read"))
+                .andExpect(jsonPath("$.arguments.operation").value("get_transactions"))
+                .andExpect(jsonPath("$.arguments.filters.direction").value("credit"))
+                .andExpect(jsonPath("$.arguments.filters.query").value("Агро-Плюс"))
+                .andExpect(jsonPath("$.arguments.filters.date_from").value("2026-11-01"))
+                .andExpect(jsonPath("$.arguments.filters.date_to").value("2026-11-30"));
+
+        ObjectNode s2TxReq = mapper.readTree("""
+                {
+                  "schema_version": 1,
+                  "run_id": "run_s2",
+                  "step_id": "s2_2",
+                  "trace_id": "tr_s2",
+                  "message": "Покажи поступления от Агро-Плюс за ноябрь",
+                  "history": [],
+                  "observations": [
+                    {
+                      "id": "obs_tx_s2",
+                      "kind": "transactions",
+                      "transactions": [
+                        {"document_id": "doc_101", "counterparty_name": "Агро-Плюс", "date": "2026-11-10", "amount": "1200.50", "currency": "BYN", "direction": "credit", "purpose": "Оплата по договору"},
+                        {"document_id": "doc_102", "counterparty_name": "Агро-Плюс", "date": "2026-11-20", "amount": "300.25", "currency": "BYN", "direction": "credit", "purpose": "Доплата"}
+                      ]
+                    }
+                  ],
+                  "allowed_actions": ["answer"]
+                }
+                """).asObject();
+        mvc.perform(step(s2TxReq.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("answer"))
+                .andExpect(jsonPath("$.arguments.text", containsString("1500.75 BYN")))
+                .andExpect(jsonPath("$.arguments.sources", hasItem("doc_101")))
+                .andExpect(jsonPath("$.arguments.sources", hasItem("doc_102")));
+
+        // S3 top expenses & shares
+        mvc.perform(step(minimalRequest("s3_1", "Кому я больше всего платил за 3 месяца и какова их доля в расходах?",
+                        "bank_read", "answer")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("bank_read"))
+                .andExpect(jsonPath("$.arguments.operation").value("get_transactions"))
+                .andExpect(jsonPath("$.arguments.filters.direction").value("debit"));
+
+        ObjectNode s3TxReq = mapper.readTree("""
+                {
+                  "schema_version": 1,
+                  "run_id": "run_s3",
+                  "step_id": "s3_2",
+                  "trace_id": "tr_s3",
+                  "message": "Кому я больше всего платил за 3 месяца и какова их доля в расходах?",
+                  "history": [],
+                  "observations": [
+                    {
+                      "id": "obs_tx_s3",
+                      "kind": "transactions",
+                      "transactions": [
+                        {"document_id": "d1", "counterparty_name": "ООО Альфа", "date": "2026-11-05", "amount": "750.00", "currency": "BYN", "direction": "debit", "purpose": "Товары"},
+                        {"document_id": "d2", "counterparty_name": "ООО Бета", "date": "2026-11-12", "amount": "250.00", "currency": "BYN", "direction": "debit", "purpose": "Услуги"}
+                      ]
+                    }
+                  ],
+                  "allowed_actions": ["answer"]
+                }
+                """).asObject();
+        mvc.perform(step(s3TxReq.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("answer"))
+                .andExpect(jsonPath("$.arguments.text", containsString("ООО Альфа — 750.00 BYN (75.00%)")))
+                .andExpect(jsonPath("$.arguments.text", containsString("ООО Бета — 250.00 BYN (25.00%)")))
+                .andExpect(jsonPath("$.arguments.text", containsString("1000.00 BYN")));
+
+        // Empty search never falls back to balance
+        ObjectNode emptyTxReq = mapper.readTree("""
+                {
+                  "schema_version": 1,
+                  "run_id": "run_empty",
+                  "step_id": "empty_1",
+                  "trace_id": "tr_empty",
+                  "message": "Покажи операции по ООО Неизвестный",
+                  "history": [],
+                  "observations": [
+                    {"id": "obs_empty", "kind": "transactions", "transactions": []}
+                  ],
+                  "allowed_actions": ["bank_read", "answer"]
+                }
+                """).asObject();
+        mvc.perform(step(emptyTxReq.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("answer"))
+                .andExpect(jsonPath("$.arguments.text", containsString("не найдено")))
+                .andExpect(jsonPath("$.arguments.next_step").isNotEmpty());
+    }
+
+    @Test
+    void looksUpRentDocumentBeforePreparingRepeatPayment() throws Exception {
+        mvc.perform(step(minimalRequest("s8_rent_1", "Повтори последний платёж за аренду",
+                        "bank_read", "draft", "clarify", "answer")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("bank_read"))
+                .andExpect(jsonPath("$.arguments.operation").value("get_transactions"))
+                .andExpect(jsonPath("$.arguments.filters.query").value("аренд"))
+                .andExpect(jsonPath("$.arguments.filters.direction").value("debit"));
+
+        ObjectNode rentTxReq = mapper.readTree("""
+                {
+                  "schema_version": 1,
+                  "run_id": "run_s8_rent",
+                  "step_id": "s8_rent_2",
+                  "trace_id": "tr_s8_rent",
+                  "message": "Повтори последний платёж за аренду",
+                  "history": [],
+                  "observations": [
+                    {
+                      "id": "obs_tx_rent",
+                      "kind": "transactions",
+                      "transactions": [
+                        {
+                          "transaction_id": "tx_99",
+                          "document_id": "20095001",
+                          "account_id": "acc_byn_01",
+                          "counterparty_id": "cp_rent_01",
+                          "counterparty_name": "ООО АрендаСервис",
+                          "date": "2026-11-01",
+                          "amount": "700.00",
+                          "currency": "BYN",
+                          "direction": "debit",
+                          "purpose": "Оплата аренды"
+                        }
+                      ]
+                    }
+                  ],
+                  "allowed_actions": ["bank_read", "draft", "clarify", "answer"]
+                }
+                """).asObject();
+        mvc.perform(step(rentTxReq.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("bank_read"))
+                .andExpect(jsonPath("$.arguments.operation").value("get_transactions"))
+                .andExpect(jsonPath("$.arguments.filters.payment_id").value("20095001"))
+                .andExpect(jsonPath("$.evidence[0]").value("obs_tx_rent"));
+    }
+
+    @Test
+    void computesFridayTargetDateFromBankDateAndOmitsZeroShortfall() throws Exception {
+        ObjectNode dec3ForecastReq = mapper.readTree("""
+                {
+                  "schema_version": 1,
+                  "run_id": "run_s13_dec3",
+                  "step_id": "s13_dec3_1",
+                  "trace_id": "tr_s13_dec3",
+                  "message": "Хватит ли денег на платёж 500 BYN к пятнице?",
+                  "history": [],
+                  "observations": [
+                    {"id": "obs_bal_dec3", "kind": "balance", "balance": {"account_id": "acc_byn_01", "currency": "BYN", "available": "1000.00", "as_of": "2026-12-03"}}
+                  ],
+                  "allowed_actions": ["bank_read", "answer"]
+                }
+                """).asObject();
+        mvc.perform(step(dec3ForecastReq.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("bank_read"))
+                .andExpect(jsonPath("$.arguments.operation").value("calculate_forecast"))
+                .andExpect(jsonPath("$.arguments.filters.target_date").value("2026-12-04"));
+
+        ObjectNode zeroShortfallReq = mapper.readTree("""
+                {
+                  "schema_version": 1,
+                  "run_id": "run_s13_ok",
+                  "step_id": "s13_ok_2",
+                  "trace_id": "tr_s13_ok",
+                  "message": "Хватит ли денег к пятнице?",
+                  "history": [],
+                  "observations": [
+                    {
+                      "id": "obs_fc_ok",
+                      "kind": "forecast",
+                      "forecast": {
+                        "currency": "BYN",
+                        "target_date": "2026-12-04",
+                        "starting_balance": "1000.00",
+                        "expected_inflows": "200.00",
+                        "expected_outflows": "300.00",
+                        "projected_balance": "900.00",
+                        "shortfall_amount": "0.00",
+                        "status": "SUFFICIENT"
+                      }
+                    }
+                  ],
+                  "allowed_actions": ["answer"]
+                }
+                """).asObject();
+        mvc.perform(step(zeroShortfallReq.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("answer"))
+                .andExpect(jsonPath("$.arguments.text", containsString("по всем счетам в BYN")))
+                .andExpect(jsonPath("$.arguments.text", containsString("ожидаемых поступлениях 200.00 BYN")))
+                .andExpect(jsonPath("$.arguments.text", org.hamcrest.Matchers.not(containsString("Не хватает"))));
+    }
+
+    @Test
+    void routesTextualCancelToCancelDraftOrSafeGuidance() throws Exception {
+        ObjectNode cancelReq = mapper.readTree("""
+                {
+                  "schema_version": 1,
+                  "run_id": "run_s11",
+                  "step_id": "s11_1",
+                  "trace_id": "tr_s11",
+                  "message": "Отмени",
+                  "history": [],
+                  "observations": [
+                    {"id": "obs_draft_1", "kind": "draft_result", "draft": {"draft_id": "doc_777", "amount": "1500.00", "currency": "BYN", "status": "AWAITING_CONFIRMATION"}}
+                  ],
+                  "allowed_actions": ["cancel_draft", "answer"]
+                }
+                """).asObject();
+        mvc.perform(step(cancelReq.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("cancel_draft"))
+                .andExpect(jsonPath("$.arguments.draft_id").value("doc_777"));
+
+        cancelReq.putArray("allowed_actions").add("answer");
+        mvc.perform(step(cancelReq.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("answer"))
+                .andExpect(jsonPath("$.arguments.text", containsString("Отменить")))
+                .andExpect(jsonPath("$.arguments.text", org.hamcrest.Matchers.not(containsString("подтвердите отправку"))));
     }
 
     private MockHttpServletRequestBuilder step(String body) {

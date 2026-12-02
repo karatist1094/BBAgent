@@ -2,7 +2,6 @@ import asyncio
 import hmac
 import logging
 import secrets
-import sqlite3
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -10,6 +9,7 @@ from threading import Lock
 from typing import Annotated, Literal
 from uuid import UUID
 
+import psycopg
 from fastapi import Depends, FastAPI, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -86,12 +86,13 @@ class ReviewInput(Body):
 
 
 def create_app(
-    db_path: Path,
+    database_url: str,
     schema_dir: Path,
     secret: bytes,
     director_password: str,
     accountant_password: str | None = None,
     *,
+    db_schema: str = "mx_demo",
     worker_delay: float = 0.75,
     start_worker: bool = True,
     secure_cookie: bool = False,
@@ -112,7 +113,7 @@ def create_app(
             "Configure a 32-byte MX demo secret and distinct passwords of at least 12 characters."
         )
 
-    workflow = Workflow(Storage(db_path), MxCodec(schema_dir), delay=worker_delay)
+    workflow = Workflow(Storage(database_url, db_schema), MxCodec(schema_dir), delay=worker_delay)
     payments = Payments(workflow, secret)
     state_lock = Lock()
     sessions: dict[str, tuple[Actor, str, datetime]] = {}
@@ -126,7 +127,7 @@ def create_app(
                 try:
                     processed = await asyncio.to_thread(workflow.advance_one)
                     await asyncio.sleep(0 if processed else 0.25)
-                except (OSError, sqlite3.Error) as error:
+                except (OSError, psycopg.Error) as error:
                     logger.error("MX worker will retry after %s", type(error).__name__)
                     await asyncio.sleep(1)
 

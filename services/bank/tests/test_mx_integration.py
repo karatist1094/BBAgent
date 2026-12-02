@@ -27,8 +27,8 @@ ACCOUNT = "BY02BPSB30121962750139330010"
 
 
 @pytest.fixture
-def mx_client(tmp_path: Path) -> Iterator[TestClient]:
-    store = BankStore(tmp_path / "mx.sqlite3")
+def mx_client(bank_store: BankStore) -> Iterator[TestClient]:
+    store = bank_store
 
     class _FakeProfile:
         async def resolve_user(self, access_token: str, request_id: str) -> BankUser:

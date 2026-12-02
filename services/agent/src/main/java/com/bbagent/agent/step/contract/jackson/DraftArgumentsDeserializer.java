@@ -16,7 +16,8 @@ public final class DraftArgumentsDeserializer extends StrictObjectDeserializer<D
             "currency",
             "purpose",
             "execution_date",
-            "source_document_id");
+            "source_document_id",
+            "min_balance");
 
     public DraftArgumentsDeserializer() {
         super(DraftArguments.class, KNOWN_FIELDS);
@@ -33,6 +34,7 @@ public final class DraftArgumentsDeserializer extends StrictObjectDeserializer<D
                 .purpose(StrictJsonSupport.readOptionalString(parser, node, "purpose"))
                 .executionDate(StrictJsonSupport.readOptionalString(parser, node, "execution_date"))
                 .sourceDocumentId(StrictJsonSupport.readOptionalString(parser, node, "source_document_id"))
+                .minBalance(StrictJsonSupport.readOptionalString(parser, node, "min_balance"))
                 .build();
     }
 }

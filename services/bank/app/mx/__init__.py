@@ -1,4 +1,12 @@
-from app.mx.codec import PAIN, REPORT, RETURN, SCHEMA_NAMES, TRANSFER, InvalidMx, MxCodec
+from app.mx.codec import (
+    PAIN,
+    REPORT,
+    RETURN,
+    SCHEMA_NAMES,
+    TRANSFER,
+    InvalidMx,
+    MxCodec,
+)
 from app.mx.domain import (
     REASONS,
     STAGES,

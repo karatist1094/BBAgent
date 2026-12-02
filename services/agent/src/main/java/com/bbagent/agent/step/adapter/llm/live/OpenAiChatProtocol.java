@@ -5,6 +5,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 import java.util.List;
+import java.util.Map;
 
 final class OpenAiChatProtocol {
 
@@ -16,12 +17,23 @@ final class OpenAiChatProtocol {
             String model,
             List<ChatMessage> messages,
             double temperature,
+            @JsonProperty("max_tokens") Integer maxTokens,
             boolean stream,
-            @JsonProperty("response_format") ResponseFormat responseFormat
+            @JsonProperty("response_format") ResponseFormat responseFormat,
+            ProviderPolicy provider
     ) {
     }
 
-    record ResponseFormat(String type) {
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record ProviderPolicy(boolean zdr, @JsonProperty("data_collection") String dataCollection,
+                          @JsonProperty("require_parameters") Boolean requireParameters) {
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record ResponseFormat(String type, @JsonProperty("json_schema") JsonSchema jsonSchema) {
+    }
+
+    record JsonSchema(String name, Map<String, Object> schema) {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

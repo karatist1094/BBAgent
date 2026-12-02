@@ -56,4 +56,8 @@ public final class DraftArguments implements ActionArguments {
     @NullableNotBlank
     @JsonProperty("source_document_id")
     private final String sourceDocumentId;
+
+    @Pattern(regexp = "^\\d+(\\.\\d{1,2})?$", message = "must be a non-negative decimal string")
+    @JsonProperty("min_balance")
+    private final String minBalance;
 }

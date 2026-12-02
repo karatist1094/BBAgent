@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from sqlalchemy import update
 from sqlalchemy.orm import Session, sessionmaker
 
+from .audit import emit_audit_log
 from .celery_app import celery_app
 from .config import Settings, get_settings
 from .db import create_session_factory
@@ -137,6 +138,7 @@ def execute_step(
 
     last_code = "agent_unavailable"
     last_retryable = True
+    started_at = time.monotonic()
 
     try:
         max_attempts = 1 + cfg.agent_max_retries
@@ -205,8 +207,16 @@ def execute_step(
                         event_type="AgentDecision",
                         outbox_topic=cfg.agent_events_topic,
                     )
-                if not persisted:
-                    return {"status": "already_processed", "step_id": step_id}
+                    if not persisted:
+                        return {"status": "already_processed", "step_id": step_id}
+                    emit_audit_log(
+                        session=session,
+                        run_id=step_request.run_id,
+                        actor="coordinator",
+                        action=f"StepExecuted:{decision_dict['action']}",
+                        trace_id=step_request.trace_id,
+                        duration_ms=int((time.monotonic() - started_at) * 1000),
+                    )
                 return {
                     "status": "decided",
                     "step_id": step_id,
@@ -256,10 +266,17 @@ def execute_step(
             )
             break
 
+        next_step = (
+            "Повторите запрос через несколько секунд или проверьте статус сервиса."
+            if last_retryable
+            else "Уточните параметры запроса и попробуйте снова."
+        )
         failed_payload = {
             "step_id": step_id,
             "code": last_code,
             "retryable": last_retryable,
+            "trace_id": step_request.trace_id,
+            "next_step": next_step,
         }
         with factory() as session, session.begin():
             persisted = _persist_step_outcome(
@@ -271,8 +288,16 @@ def execute_step(
                 outbox_topic=cfg.agent_events_topic,
                 error_code=last_code,
             )
-        if not persisted:
-            return {"status": "already_processed", "step_id": step_id}
+            if not persisted:
+                return {"status": "already_processed", "step_id": step_id}
+            emit_audit_log(
+                session=session,
+                run_id=step_request.run_id,
+                actor="coordinator",
+                action=f"StepFailed:{last_code}",
+                trace_id=step_request.trace_id,
+                duration_ms=int((time.monotonic() - started_at) * 1000),
+            )
         return {
             "status": "failed",
             "step_id": step_id,

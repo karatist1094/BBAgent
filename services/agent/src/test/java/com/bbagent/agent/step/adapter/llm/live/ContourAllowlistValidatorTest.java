@@ -15,6 +15,23 @@ class ContourAllowlistValidatorTest {
 
     private final ContourAllowlistValidator validator = new ContourAllowlistValidator();
 
+    @Test
+    void openRouterRequiresOptInAndHttpsEvenWhenAllowlisted() {
+        LiveLlmProperties properties = new LiveLlmProperties();
+        properties.setAllowedHosts(List.of("openrouter.ai"));
+        properties.setBaseUrl("https://openrouter.ai/api/v1");
+        properties.setApiKey("test-credential");
+        assertThatThrownBy(() -> validator.validateAndResolve(properties))
+                .isInstanceOf(LlmUnavailableException.class)
+                .hasMessageContaining("explicit opt-in");
+
+        properties.setAllowOpenRouter(true);
+        properties.setBaseUrl("http://openrouter.ai/api/v1");
+        assertThatThrownBy(() -> validator.validateAndResolve(properties))
+                .isInstanceOf(LlmUnavailableException.class)
+                .hasMessageContaining("HTTPS");
+    }
+
     @ParameterizedTest
     @CsvSource({
             "' ', not configured",

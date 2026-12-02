@@ -2,11 +2,11 @@ FROM node:22-alpine AS frontend
 
 WORKDIR /app
 
-COPY package.json package-lock.json ./
+COPY services/web/package.json services/web/package-lock.json ./
 RUN npm ci
 
-COPY index.html tsconfig.json vite.config.js ./
-COPY src ./src
+COPY services/web/index.html services/web/tsconfig.json services/web/vite.config.js ./
+COPY services/web/src ./src
 RUN npm run build
 
 FROM python:3.12-slim
@@ -16,10 +16,15 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY requirements.txt ./
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends espeak-ng poppler-utils tesseract-ocr tesseract-ocr-rus tesseract-ocr-eng \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY services/web/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY backend ./backend
+COPY services/web/backend ./backend
+COPY services/bank/app/mx_schemas ./mx_schemas
 COPY --from=frontend /app/dist ./dist
 
 RUN useradd --create-home --shell /bin/sh appuser \

@@ -30,35 +30,65 @@ public final class PromptContextBuilder {
 
     private final ObjectMapper objectMapper;
     private final SecretScrubber secretScrubber;
+    private final PiiTokenizer piiTokenizer;
+    private final boolean piiTokenizationEnabled;
 
     public PromptContextBuilder() {
-        this(defaultObjectMapper(), new SecretScrubber());
+        this(defaultObjectMapper(), new SecretScrubber(), new PiiTokenizer(), false);
     }
 
     public PromptContextBuilder(ObjectMapper objectMapper) {
-        this(objectMapper, new SecretScrubber());
+        this(objectMapper, new SecretScrubber(), new PiiTokenizer(), false);
+    }
+
+    public PromptContextBuilder(ObjectMapper objectMapper, boolean piiTokenizationEnabled) {
+        this(objectMapper, new SecretScrubber(), new PiiTokenizer(), piiTokenizationEnabled);
     }
 
     PromptContextBuilder(ObjectMapper objectMapper, SecretScrubber secretScrubber) {
+        this(objectMapper, secretScrubber, new PiiTokenizer(), false);
+    }
+
+    PromptContextBuilder(
+            ObjectMapper objectMapper,
+            SecretScrubber secretScrubber,
+            PiiTokenizer piiTokenizer,
+            boolean piiTokenizationEnabled
+    ) {
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper must not be null")
                 .rebuild().disable(DateTimeFeature.WRITE_DATES_AS_TIMESTAMPS).build();
         this.secretScrubber = Objects.requireNonNull(secretScrubber, "secretScrubber must not be null");
+        this.piiTokenizer = Objects.requireNonNull(piiTokenizer, "piiTokenizer must not be null");
+        this.piiTokenizationEnabled = piiTokenizationEnabled;
+    }
+
+    public boolean isPiiTokenizationEnabled() {
+        return piiTokenizationEnabled;
     }
 
     public LlmPrompt build(StepRequest request) {
+        return buildInternal(request, piiTokenizationEnabled).prompt();
+    }
+
+    public TokenizedPrompt buildTokenized(StepRequest request) {
+        return buildInternal(request, true);
+    }
+
+    private TokenizedPrompt buildInternal(StepRequest request, boolean tokenizePii) {
         Objects.requireNonNull(request, "request must not be null");
 
+        PiiTokenizer.TokenMap tokenMap = piiTokenizer.newTokenMap();
         List<String> allowedActions = copyNonNullStrings(request.getAllowedActions());
         List<HistoryItem> history = request.getHistory() == null ? List.of() : request.getHistory();
         List<Observation> observations = request.getObservations() == null ? List.of() : request.getObservations();
         List<String> observationIds = extractObservationIds(observations);
 
         String stepContextJson = serializeJsonSafely(buildStepContextNode(request, allowedActions, observationIds));
-        String sanitizedMessage = escapePlainTextBreakouts(
-                secretScrubber.scrubText(request.getMessage() == null ? "" : request.getMessage())
-        );
-        String historyJson = serializeJsonSafely(scrubItemsToArray(history));
-        String observationsJson = serializeJsonSafely(scrubItemsToArray(observations));
+        String rawMessage = secretScrubber.scrubText(request.getMessage() == null ? "" : request.getMessage());
+        String maybeTokenizedMessage = tokenizePii ? piiTokenizer.tokenizeText(rawMessage, tokenMap) : rawMessage;
+        String sanitizedMessage = escapePlainTextBreakouts(maybeTokenizedMessage);
+        String historyJson = serializeJsonSafely(scrubItemsToArray(history, tokenizePii ? tokenMap : null));
+        String observationsJson = serializeJsonSafely(scrubItemsToArray(observations, tokenizePii ? tokenMap : null));
 
         String contextPayload = """
                 <step_context>
@@ -92,7 +122,13 @@ public final class PromptContextBuilder {
                 Collections.unmodifiableMap(attributes)
         );
 
-        return LlmPrompt.of(DialogInstructions.SYSTEM_INSTRUCTIONS, contextPayload, metadata);
+        return new TokenizedPrompt(
+                LlmPrompt.of(DialogInstructions.SYSTEM_INSTRUCTIONS, contextPayload, metadata),
+                tokenMap
+        );
+    }
+
+    public record TokenizedPrompt(LlmPrompt prompt, PiiTokenizer.TokenMap tokenMap) {
     }
 
     private ObjectNode buildStepContextNode(
@@ -125,12 +161,13 @@ public final class PromptContextBuilder {
         return array;
     }
 
-    private ArrayNode scrubItemsToArray(List<?> items) {
+    private ArrayNode scrubItemsToArray(List<?> items, PiiTokenizer.TokenMap tokenMap) {
         ArrayNode array = JsonNodeFactory.instance.arrayNode(items.size());
         for (Object item : items) {
             if (item != null) {
                 JsonNode tree = objectMapper.valueToTree(item);
-                array.add(secretScrubber.scrubNode(tree));
+                JsonNode scrubbed = secretScrubber.scrubNode(tree);
+                array.add(tokenMap != null ? piiTokenizer.tokenizeNode(scrubbed, tokenMap) : scrubbed);
             }
         }
         return array;

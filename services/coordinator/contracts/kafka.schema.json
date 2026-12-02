@@ -51,6 +51,16 @@
         "execution_date": {
           "type": "string",
           "format": "date"
+        },
+        "min_balance": {
+          "type": "string",
+          "pattern": "^[0-9]+(\\.[0-9]{1,2})?$"
+        },
+        "document_id": {
+          "type": [
+            "string",
+            "integer"
+          ]
         }
       },
       "required": [],
@@ -239,6 +249,16 @@
         "total": {
           "type": "string",
           "pattern": "^-?[0-9]+(\\.[0-9]{1,2})?$"
+        },
+        "min_balance": {
+          "type": "string",
+          "pattern": "^[0-9]+(\\.[0-9]{1,2})?$"
+        },
+        "document_id": {
+          "type": [
+            "string",
+            "integer"
+          ]
         }
       },
       "required": [
@@ -276,6 +296,8 @@
                     "state": {
                       "enum": [
                         "RUNNING",
+                        "PROCESSING",
+                        "WAITING_DOCUMENTS",
                         "WAITING_CONFIRMATION",
                         "WAITING_CLARIFICATION",
                         "COMPLETED",
@@ -296,6 +318,122 @@
                     },
                     "bank_result": {
                       "$ref": "#/$defs/BankResult"
+                    },
+                    "payment_status": {
+                      "type": "object"
+                    },
+                    "choices": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "\\S"
+                          },
+                          "label": {
+                            "type": "string",
+                            "pattern": "\\S"
+                          },
+                          "message": {
+                            "type": "string",
+                            "pattern": "\\S"
+                          }
+                        },
+                        "required": [
+                          "label",
+                          "message"
+                        ],
+                        "additionalProperties": true
+                      }
+                    },
+                    "sources": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "\\S"
+                          }
+                        },
+                        "required": [
+                          "id"
+                        ],
+                        "additionalProperties": true
+                      }
+                    },
+                    "forecast": {
+                      "type": "object",
+                      "properties": {
+                        "currency": {
+                          "type": "string"
+                        },
+                        "balance": {
+                          "type": "string"
+                        },
+                        "incoming": {
+                          "type": "string"
+                        },
+                        "outgoing": {
+                          "type": "string"
+                        },
+                        "expected": {
+                          "type": "string"
+                        },
+                        "horizon": {
+                          "type": "string"
+                        },
+                        "assumptions": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "gaps": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "currency",
+                        "balance",
+                        "incoming",
+                        "outgoing",
+                        "expected",
+                        "horizon",
+                        "assumptions",
+                        "gaps"
+                      ],
+                      "additionalProperties": true
+                    },
+                    "trace": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "operation": {
+                            "type": "string"
+                          },
+                          "outcome": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "operation",
+                          "outcome"
+                        ],
+                        "additionalProperties": true
+                      }
+                    },
+                    "next_step": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "activity": {
+                      "enum": ["assistant", "bank", "rules", "draft"]
                     }
                   },
                   "required": [
@@ -883,6 +1021,9 @@
                   "balance": {
                     "type": "string",
                     "pattern": "^-?[0-9]+(\\.[0-9]{1,2})?$"
+                  },
+                  "preferred_for_debit": {
+                    "type": "boolean"
                   },
                   "available": {
                     "type": "string",

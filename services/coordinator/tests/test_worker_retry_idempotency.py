@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 from datetime import timedelta
-from pathlib import Path
 
 import httpx
+import psycopg
 
 from coordinator_app.models import OutboxEvent, RunRecord, StepRecord, utcnow
 from coordinator_app.orchestrator import process_incoming_event
@@ -145,7 +144,11 @@ def test_worker_exhausts_504_retries_and_emits_retryable_agent_failed(session_fa
         outbox = session.query(OutboxEvent).one()
         evt = json.loads(outbox.payload_json)
         assert evt["type"] == "AgentFailed"
-        assert evt["payload"] == {"step_id": "run-r1-s1", "code": "model_timeout", "retryable": True}
+        assert evt["payload"]["step_id"] == "run-r1-s1"
+        assert evt["payload"]["code"] == "model_timeout"
+        assert evt["payload"]["retryable"] is True
+        assert evt["payload"]["trace_id"] == "trace-r1"
+        assert evt["payload"]["next_step"]
 
 
 def test_worker_fails_immediately_on_401_and_400(session_factory, settings) -> None:
@@ -195,12 +198,11 @@ def test_worker_fails_immediately_on_401_and_400(session_factory, settings) -> N
         assert res["retryable"] is False
 
 
-def test_event_dedup_and_crash_recovery_celery_dispatch(session_factory, settings, tmp_path: Path) -> None:
-    # Verify WAL mode on SQLite file
-    db_file = Path(settings.db_url.replace("sqlite:///", ""))
-    with sqlite3.connect(db_file) as conn:
-        mode = conn.execute("PRAGMA journal_mode;").fetchone()[0]
-        assert str(mode).lower() == "wal"
+def test_event_dedup_and_crash_recovery_celery_dispatch(session_factory, settings) -> None:
+    # Verify PostgreSQL connectivity on test schema
+    pg_dsn = settings.db_url.replace("postgresql+psycopg://", "postgresql://", 1)
+    with psycopg.connect(pg_dsn) as conn:
+        assert conn.execute("SELECT 1").fetchone()[0] == 1
 
     evt = make_envelope(
         event_id="evt-dup-1",

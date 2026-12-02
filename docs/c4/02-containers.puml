@@ -11,16 +11,16 @@ left to right direction
 package "BBAgent" {
 rectangle "Веб-интерфейс\nReact · браузер\n[Приложение]" as ui #C8E6FA
 rectangle "Web BFF\nFastAPI · сессии, чат, подпись\n[Приложение]" as web #C8E6FA
-database "SQLite · Web\nСессии, карточки и решения\n[Хранилище]" as wdb #D9EFDF
+database "PostgreSQL · Web\nСессии, карточки и решения\n[Хранилище]" as wdb #D9EFDF
 rectangle "Keycloak\nУчётные записи и токены\n[Приложение]" as kc #C8E6FA
 database "PostgreSQL · Keycloak\n[Хранилище]" as kdb #D9EFDF
 rectangle "Profile Service\nFastAPI + gRPC · профиль и права\n[Приложение]" as prof #C8E6FA
 database "Redis\nДанные профиля и лимиты запросов\n[Хранилище]" as redis #D9EFDF
 rectangle "Mock Bank\nFastAPI · счета и документы\n[Приложение]" as bank #C8E6FA
-database "SQLite · Bank\nДокументы, операции и журнал MX\n[Хранилище]" as bdb #D9EFDF
+database "PostgreSQL · Bank\nДокументы, операции и журнал MX\n[Хранилище]" as bdb #D9EFDF
 queue "Apache Kafka\nКоманды и события\n[Брокер]" as kafka #FFF0C8
 rectangle "Coordinator\nPython · состояние сценария\n[Приложение]" as co #C8E6FA
-database "SQLite · Coordinator\nШаги, события и outbox\n[Хранилище]" as cdb #D9EFDF
+database "PostgreSQL · Coordinator\nШаги, события и outbox\n[Хранилище]" as cdb #D9EFDF
 queue "RabbitMQ\nОчередь ai.steps и задачи профиля\n[Брокер]" as rabbit #FFF0C8
 rectangle "Coordinator Worker\nCelery · выполнение AI-шага\n[Приложение]" as worker #C8E6FA
 rectangle "Agent\nSpring Boot · выбор действия\n[Приложение]" as agent #C8E6FA

@@ -102,8 +102,8 @@ final class StepController {
         }
 
         Set<ConstraintViolation<StepRequest>> violations = validator.validate(request);
-        if (!violations.isEmpty() || request.isActionAllowed(ActionType.CANCEL_DRAFT)) {
-            ErrorCode code = invalidRequestCode(violations, request.isActionAllowed(ActionType.CANCEL_DRAFT));
+        if (!violations.isEmpty()) {
+            ErrorCode code = invalidRequestCode(violations);
             List<ErrorDetail> details = switch (code) {
                 case UNSUPPORTED_SCHEMA_VERSION -> List.of(new ErrorDetail("schema_version", "must equal 1"));
                 case INVALID_ALLOWED_ACTION -> List.of(new ErrorDetail("allowed_actions", "unsupported action"));
@@ -123,6 +123,8 @@ final class StepController {
             List<ErrorDetail> details = ex.getDetails().stream()
                     .map(detail -> new ErrorDetail(detail.field(), detail.reason()))
                     .toList();
+            log.warn("Model decision rejected traceId={} stepId={} reasons={}", traceId, stepId,
+                    ex.getDetails().stream().map(detail -> detail.reason()).distinct().toList());
             return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(ErrorResponse.of(
                     ErrorCode.INVALID_MODEL_OUTPUT, "Invalid model decision", traceId, stepId, details));
         } catch (LlmUnavailableException ex) {
@@ -135,8 +137,8 @@ final class StepController {
         }
     }
 
-    private ErrorCode invalidRequestCode(Set<ConstraintViolation<StepRequest>> violations, boolean extensionRequested) {
-        if (extensionRequested || violations.stream().anyMatch(violation ->
+    private ErrorCode invalidRequestCode(Set<ConstraintViolation<StepRequest>> violations) {
+        if (violations.stream().anyMatch(violation ->
                 violation.getConstraintDescriptor().getAnnotation() instanceof AllowedAction)) {
             return ErrorCode.INVALID_ALLOWED_ACTION;
         }

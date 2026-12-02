@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "run_id": "synthetic-balance",
+  "step_id": "synthetic-balance-1",
+  "trace_id": "synthetic-balance-trace",
+  "message": "Сколько доступно денег на расчётном счёте?",
+  "history": [],
+  "observations": [
+    {
+      "id": "test-balances-a",
+      "kind": "balance",
+      "balance": {
+        "account_id": "test-account-a",
+        "balance": "3017.25",
+        "available": "3017.25",
+        "currency": "BYN"
+      }
+    }
+  ],
+  "allowed_actions": ["bank_read", "draft", "clarify", "answer", "search_rules"]
+}

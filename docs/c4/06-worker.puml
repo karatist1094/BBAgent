@@ -14,7 +14,7 @@ rectangle "Сохранение результата\nФиксирует исх�
 }
 rectangle "RabbitMQ · ai.steps\n[Соседний контейнер]" as rabbit #E6E8EB
 rectangle "Agent · Spring Boot\n[Соседний контейнер]" as agent #E6E8EB
-database "SQLite · Coordinator\n[Хранилище]" as db #D9EFDF
+database "PostgreSQL · Coordinator\n[Хранилище]" as db #D9EFDF
 rectangle "Coordinator\n[Соседний контейнер]" as co #E6E8EB
 
 rabbit --> task : Доставляет задание

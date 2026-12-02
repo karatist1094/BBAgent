@@ -4,9 +4,9 @@ import asyncio
 import json
 import logging
 import os
-import sqlite3
 from contextlib import suppress
 
+import psycopg
 from aiokafka import AIOKafkaConsumer, AIOKafkaProducer
 from aiokafka.errors import KafkaError
 
@@ -58,7 +58,7 @@ async def run_kafka_worker(
                     await consumer.commit()
         except asyncio.CancelledError:
             raise
-        except (KafkaError, OSError, TimeoutError, sqlite3.Error) as exc:
+        except (KafkaError, OSError, TimeoutError, psycopg.Error) as exc:
             logger.warning("mock-bank Kafka worker retrying after %s", type(exc).__name__)
             await asyncio.sleep(2)
         finally:

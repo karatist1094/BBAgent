@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-from pathlib import Path
-
-from sqlalchemy import Engine, create_engine, event
-from sqlalchemy.engine import make_url
+from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from .config import get_settings
@@ -11,50 +8,42 @@ from .models import Base
 
 
 def normalize_db_url(db_url: str) -> str:
-    if db_url.startswith("postgresql://"):
-        return db_url.replace("postgresql://", "postgresql+psycopg://", 1)
-    if db_url.startswith("postgres://"):
-        return db_url.replace("postgres://", "postgresql+psycopg://", 1)
-    return db_url
+    stripped = db_url.strip()
+    if not stripped or stripped.lower().startswith("sqlite"):
+        raise ValueError("SQLite is not supported; configure a PostgreSQL DSN")
+    if stripped.startswith("postgresql://"):
+        return stripped.replace("postgresql://", "postgresql+psycopg://", 1)
+    if stripped.startswith("postgres://"):
+        return stripped.replace("postgres://", "postgresql+psycopg://", 1)
+    if not stripped.startswith("postgresql+psycopg://"):
+        raise ValueError("db_url must use postgresql+psycopg:// (or postgresql://)")
+    return stripped
 
 
 def build_engine(db_url: str) -> Engine:
     normalized = normalize_db_url(db_url)
-    url = make_url(normalized)
-    is_sqlite = url.drivername.startswith("sqlite")
-    is_memory = is_sqlite and (url.database in (None, "", ":memory:"))
-
-    if is_sqlite and not is_memory and url.database:
-        Path(url.database).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
-
-    connect_args: dict[str, object] = {}
-    if is_sqlite:
-        connect_args = {"check_same_thread": False, "timeout": 15.0}
-
-    engine = create_engine(
+    return create_engine(
         normalized,
-        connect_args=connect_args,
-        pool_pre_ping=not is_sqlite,
+        pool_pre_ping=True,
         future=True,
     )
 
-    if is_sqlite:
-
-        @event.listens_for(engine, "connect")
-        def _configure_sqlite(dbapi_connection, _connection_record) -> None:
-            cursor = dbapi_connection.cursor()
-            if not is_memory:
-                cursor.execute("PRAGMA journal_mode=WAL;")
-                cursor.execute("PRAGMA synchronous=NORMAL;")
-            cursor.execute("PRAGMA foreign_keys=ON;")
-            cursor.execute("PRAGMA busy_timeout=5000;")
-            cursor.close()
-
-    return engine
-
 
 def init_db(engine: Engine) -> None:
-    Base.metadata.create_all(engine)
+    with engine.begin() as conn:
+        conn.exec_driver_sql("SELECT pg_advisory_xact_lock(73910422)")
+        Base.metadata.create_all(conn)
+        conn.exec_driver_sql("""
+            CREATE OR REPLACE FUNCTION prevent_audit_mutation() RETURNS trigger
+            LANGUAGE plpgsql AS $$
+            BEGIN
+                RAISE EXCEPTION 'Coordinator audit is append-only';
+            END;
+            $$;
+            CREATE OR REPLACE TRIGGER coordinator_audit_append_only
+            BEFORE UPDATE OR DELETE OR TRUNCATE ON audit_events
+            FOR EACH STATEMENT EXECUTE FUNCTION prevent_audit_mutation();
+        """)
 
 
 def create_session_factory(db_url: str | None = None) -> tuple[Engine, sessionmaker[Session]]:

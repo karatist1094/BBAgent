@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
 from mx_projection import Projection, status_update
@@ -51,8 +49,8 @@ def test_mx_status_update_rejects_invalid_payload() -> None:
         status_update(bad)
 
 
-def test_mx_projection_monotonic_version_and_outbox(tmp_path: Path) -> None:
-    proj = Projection(tmp_path / "mx.sqlite3")
+def test_mx_projection_monotonic_version_and_outbox(tmp_db_url: str) -> None:
+    proj = Projection(tmp_db_url)
     assert proj.save(_mx_event("e2", "CREDITED", 2)) is True
     # Older state_version is rejected
     assert proj.save(_mx_event("e1", "ACCEPTED_BY_BANK", 1)) is False

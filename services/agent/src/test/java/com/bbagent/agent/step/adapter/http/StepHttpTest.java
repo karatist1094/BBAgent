@@ -246,8 +246,8 @@ class StepHttpTest {
     }
 
     @Test
-    void rejectsS11UntilTheExtensionIsEnabledByTheContract() throws Exception {
-        mvc.perform(step(REQUEST.replace("\"clarify\",\"answer\"", "\"cancel_draft\",\"answer\"")))
+    void acceptsS11CancelDraftAndRejectsUnknownActions() throws Exception {
+        mvc.perform(step(REQUEST.replace("\"clarify\",\"answer\"", "\"unknown_action\",\"answer\"")))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("invalid_allowed_action"));
         assertThat(llm.callCount()).isZero();

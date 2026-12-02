@@ -35,7 +35,7 @@ docker compose up --build
 
 Mock-bank: `http://localhost:8002`; liveness: `/health`; protected readiness: `/health/ready` (Swagger/OpenAPI `/docs`, `/redoc`, `/openapi.json` отключены). В Compose он вызывает profile-service по `backend:50051`; gRPC profile identity доступен на loopback хоста (`localhost:50051`) для локальной разработки. При задании `BANK_KAFKA_BOOTSTRAP` сервис запускает consumer `bank.commands` и outbox-издатель `bank.events`.
 
-SQLite хранится в `data/mock_bank.sqlite3`, исходные фикстуры — `app/data/seed.json`. Для чистого прогона используйте `POST /admin/reset`.
+Задайте `BANK_DB_URL` для PostgreSQL 17. Для локального кластера используйте `docker compose up -d app_postgres` из корня проекта. Исходные фикстуры хранятся в `app/data/seed.json`. Для чистого прогона на тестовом стенде используйте `POST /admin/reset`.
 
 ## API по спецификациям архива
 
@@ -88,6 +88,8 @@ SQLite хранится в `data/mock_bank.sqlite3`, исходные фикст
 ## Данные и тесты
 
 Фикстуры включают профили, счета, контрагентов и 30 документов из архива; дополнительные демо-контрагенты, входящее движение, налоговое обязательство и S9 явно помечены синтетическими. Несовпадающие строки балансового файла не привязываются к чужому профилю: используются только счета из профиля соответствующего клиента.
+
+Для проверки заменяемости данных подмонтируйте альтернативный синтетический JSON и задайте его путь внутри контейнера через `BANK_SEED_PATH`. Используйте отдельную БД или новый том, чтобы инициализировать набор. Обработчики HTTP и Kafka работают через прежние интерфейсы. Тест `test_transaction_data_source_can_change_without_changing_the_consumer` проверяет одинаковый ответ по контракту с различными суммами из двух наборов. Предпочтительный счёт списания указан отдельно от исходных данных в `preferred_debit_accounts` для тестового профиля.
 
 Локальный запуск без контейнера (profile-service должен работать и публиковать gRPC на localhost):
 

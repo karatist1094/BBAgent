@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote_plus
+from uuid import uuid4
 
 import jsonschema
+import psycopg
 import pytest
 from referencing import Registry, Resource
 
@@ -46,9 +50,29 @@ def validate_agent_request(request_dict: dict[str, Any]) -> None:
     validator.validate(request_dict)
 
 
+DEFAULT_TEST_PG_URL = os.environ.get(
+    "COORDINATOR_TEST_DB_URL",
+    "postgresql+psycopg://coordinator:coordinator_dev@127.0.0.1:5432/coordinator",
+)
+
+
+def _to_psycopg_dsn(url: str) -> str:
+    return url.replace("postgresql+psycopg://", "postgresql://", 1)
+
+
 @pytest.fixture()
-def tmp_db_url(tmp_path: Path) -> str:
-    return f"sqlite:///{tmp_path / 'coordinator.sqlite3'}"
+def tmp_db_url() -> str:
+    schema = f"coord_test_{uuid4().hex[:12]}"
+    admin_dsn = _to_psycopg_dsn(DEFAULT_TEST_PG_URL)
+    with psycopg.connect(admin_dsn, autocommit=True) as conn:
+        conn.execute(f'CREATE SCHEMA "{schema}"')
+    sep = "&" if "?" in DEFAULT_TEST_PG_URL else "?"
+    test_url = f"{DEFAULT_TEST_PG_URL}{sep}options={quote_plus(f'-csearch_path={schema}')}"
+    try:
+        yield test_url
+    finally:
+        with psycopg.connect(admin_dsn, autocommit=True) as conn:
+            conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
 
 
 @pytest.fixture()
