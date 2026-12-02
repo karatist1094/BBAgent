@@ -1,6 +1,6 @@
 # k6 для BBAgent
 
-Здесь подготовлен k6 smoke/load профиль для HTTP health endpoints всех приложений проекта. Запросы только читают `/health` или `/healthz`; платежи, авторизация, запись в БД и Kafka-события не затрагиваются. Тесты здесь не запускались.
+Подготовлены k6 smoke/load профили для HTTP health endpoints и пользовательских путей. Измеренные результаты, пороги и рекомендации собраны в [сводке нагрузочного тестирования](../K6-SUMMARY.md). Health-профиль сам по себе читает только `/health` или `/healthz` и не затрагивает платежи или Kafka.
 
 ## Требования
 
@@ -64,7 +64,7 @@ RPS начинается с 10, затем удваивается до недо�
 
 ### Kafka/Web E2E latency (FakeLLM)
 
-`e2e-chat.py` uses the Web container's configured local gateway secret, submits synthetic read-balance prompts, listens for the first versioned SSE update, then polls the terminal run state. It is intentionally capped at 0.4 RPS and 10 requests to stay below the shared chat limiter; it does not create drafts or submit payments. From the repository root, save the aggregate result and remove its temporary container copy:
+`e2e-chat.py` uses the Web container's configured local gateway secret, submits synthetic read-balance prompts, listens for the first versioned SSE update, then polls the terminal run state. It is capped at 0.4 RPS and 50 requests to stay below the shared chat limiter; it does not create drafts or submit payments in the `read_balance` scenario. From the repository root, save the aggregate result and remove its temporary container copy:
 
 ```powershell
 Get-Content .\load-tests\e2e-chat.py -Raw | docker exec -i bbagent-web-1 python - --requests 10 --rps 0.2 --timeout 30 --output /tmp/bbagent-e2e-chat.json
