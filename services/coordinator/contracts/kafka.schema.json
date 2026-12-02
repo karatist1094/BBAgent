@@ -296,6 +296,8 @@
                     "state": {
                       "enum": [
                         "RUNNING",
+                        "PROCESSING",
+                        "WAITING_DOCUMENTS",
                         "WAITING_CONFIRMATION",
                         "WAITING_CLARIFICATION",
                         "COMPLETED",
@@ -429,6 +431,9 @@
                     "next_step": {
                       "type": "string",
                       "pattern": "\\S"
+                    },
+                    "activity": {
+                      "enum": ["assistant", "bank", "rules", "draft"]
                     }
                   },
                   "required": [
@@ -1016,6 +1021,9 @@
                   "balance": {
                     "type": "string",
                     "pattern": "^-?[0-9]+(\\.[0-9]{1,2})?$"
+                  },
+                  "preferred_for_debit": {
+                    "type": "boolean"
                   },
                   "available": {
                     "type": "string",

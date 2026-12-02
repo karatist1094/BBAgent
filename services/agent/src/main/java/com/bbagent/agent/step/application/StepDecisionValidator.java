@@ -55,10 +55,18 @@ public final class StepDecisionValidator {
         StepResponse resolved = restore.apply(decision);
         require(resolved == decision || validator.validate(resolved).isEmpty(), "response", "invalid_decision_fields");
 
+        return validateDecision(request, resolved);
+    }
+
+    StepResponse validateDecision(StepRequest request, StepResponse resolved) {
+        require(validator.validate(resolved).isEmpty(), "response", "invalid_decision_fields");
+        require(request.getStepId().equals(resolved.getStepId()), "step_id", "step_id_mismatch");
+        require(request.isActionAllowed(resolved.getAction()), "action", "disallowed_action");
+        require(request.observationIds().containsAll(resolved.getEvidence()), "evidence", "unknown_evidence_id");
         List<Observation> observations = request.getObservations();
         switch (resolved.getArguments()) {
             case BankReadArguments arguments -> validateRead(arguments, observations);
-            case ClarifyArguments arguments -> validateCandidates(arguments, observations, decision.getEvidence());
+            case ClarifyArguments arguments -> validateCandidates(arguments, observations, resolved.getEvidence());
             case DraftArguments arguments -> validateDraft(arguments, observations);
             case SearchRulesArguments arguments -> validateRule(arguments, observations);
             case AnswerArguments arguments -> validateSources(arguments, observations);
@@ -83,6 +91,15 @@ public final class StepDecisionValidator {
             addString(paymentIds, observation.getDocument(), "payment_id");
             addString(paymentIds, observation.getAdditionalFields(), "payment_id");
         }
+        String paymentId = arguments.getFilters().getPaymentId();
+        if (arguments.getOperation() == BankReadOperation.GET_TRANSACTIONS && paymentId != null) {
+            require(observations.stream()
+                            .map(Observation::getTransactions)
+                            .filter(Objects::nonNull)
+                            .flatMap(List::stream)
+                            .anyMatch(tx -> paymentId.equals(stringValue(tx.get("document_id")))),
+                    "arguments.filters.payment_id", "unknown_document_id");
+        }
         String accountId = arguments.getFilters().getAccountId();
         if (accountId != null && !accountIds.isEmpty()) {
             require(accountIds.contains(accountId), "arguments.filters.account_id", "unknown_account_id");
@@ -103,11 +120,21 @@ public final class StepDecisionValidator {
                 }
             }
         }
+        Set<String> transactionDocuments = new HashSet<>();
+        for (Observation observation : observations) {
+            if (evidence.contains(observation.getId()) && observation.getTransactions() != null) {
+                for (Map<String, Object> transaction : observation.getTransactions()) {
+                    addString(transactionDocuments, transaction, "document_id");
+                }
+            }
+        }
         if (requested == null || requested.isEmpty()) {
             require(observations.stream().noneMatch(observation -> observation.candidatesOrEmpty().size() > 1),
                     "arguments.candidate_ids", "missing_candidates");
         } else {
-            require(citedCandidates.equals(Set.copyOf(requested)), "arguments.candidate_ids", "invalid_candidates");
+            Set<String> requestedIds = Set.copyOf(requested);
+            require(citedCandidates.equals(requestedIds) || (citedCandidates.isEmpty()
+                    && transactionDocuments.containsAll(requestedIds)), "arguments.candidate_ids", "invalid_candidates");
         }
     }
 
@@ -122,12 +149,7 @@ public final class StepDecisionValidator {
                     .map(Observation::getDocument)
                     .filter(Objects::nonNull)
                     .anyMatch(doc -> matchesRequisites(arguments, doc, "document_id"));
-            boolean matchesTransaction = observations.stream()
-                    .map(Observation::getTransactions)
-                    .filter(Objects::nonNull)
-                    .flatMap(List::stream)
-                    .anyMatch(tx -> matchesRequisites(arguments, tx, "document_id"));
-            require(matchesDocument || matchesTransaction,
+            require(matchesDocument,
                     "arguments.source_document_id", "document_requisites_mismatch");
             return;
         }

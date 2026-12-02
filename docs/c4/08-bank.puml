@@ -18,7 +18,7 @@ rectangle "MX engine / codec\nЭтапы расчёта, ISO 20022 и событ
 rectangle "Web BFF\n[Соседний контейнер]" as web #E6E8EB
 rectangle "Profile Service\n[Соседний контейнер]" as pro #E6E8EB
 rectangle "Kafka\n[Соседний контейнер]" as kafka #E6E8EB
-database "SQLite · Bank\n[Хранилище]" as db #D9EFDF
+database "PostgreSQL · Bank\n[Хранилище]" as db #D9EFDF
 
 web --> api : Передаёт OTP-запрос и подпись · HTTP
 api --> security : Проверяет доступ

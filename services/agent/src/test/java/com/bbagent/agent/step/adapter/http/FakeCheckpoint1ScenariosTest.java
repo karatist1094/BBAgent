@@ -17,6 +17,8 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 
+import java.util.List;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItem;
@@ -69,11 +71,24 @@ class FakeCheckpoint1ScenariosTest {
         mvc.perform(step(minimalRequest("unsupported", "удали базу", "answer", "bank_read")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.action").value("answer"))
-                .andExpect(jsonPath("$.arguments.text", containsString("не поддерживается")));
+                .andExpect(jsonPath("$.arguments.text", containsString("управление базой недоступны")));
         mvc.perform(step(minimalRequest("debit", "спиши 1500 рублей", "answer", "clarify", "bank_read", "draft")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.action").value("clarify"))
                 .andExpect(jsonPath("$.arguments.question", containsString("получателя и валюту")));
+    }
+
+    @Test
+    void shorthandAndReviewedDocumentsLookUpTheRecipientBeforeDrafting() throws Exception {
+        for (String message : List.of("ООО Ромашка, BYN 123 jgkfnbnm",
+                "Получатель: ООО Ромашка\nСумма: 123.00\nВалюта: BYN\nНазначение: Услуги")) {
+            mvc.perform(step(minimalRequest("payment_intake", message, "bank_read", "clarify", "answer", "draft")))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.action").value("bank_read"))
+                    .andExpect(jsonPath("$.arguments.operation").value("find_counterparty"))
+                    .andExpect(jsonPath("$.arguments.filters.query").value("ООО Ромашка"));
+        }
+        assertThat(llm.callCount()).isZero();
     }
 
     @Test
@@ -460,7 +475,7 @@ class FakeCheckpoint1ScenariosTest {
     }
 
     @Test
-    void repeatsRentPaymentFromTransactionsListWithStemming() throws Exception {
+    void looksUpRentDocumentBeforePreparingRepeatPayment() throws Exception {
         mvc.perform(step(minimalRequest("s8_rent_1", "Повтори последний платёж за аренду",
                         "bank_read", "draft", "clarify", "answer")))
                 .andExpect(status().isOk())
@@ -497,17 +512,15 @@ class FakeCheckpoint1ScenariosTest {
                       ]
                     }
                   ],
-                  "allowed_actions": ["draft", "clarify", "answer"]
+                  "allowed_actions": ["bank_read", "draft", "clarify", "answer"]
                 }
                 """).asObject();
         mvc.perform(step(rentTxReq.toString()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.action").value("draft"))
-                .andExpect(jsonPath("$.arguments.source_document_id").value("20095001"))
-                .andExpect(jsonPath("$.arguments.account_id").value("acc_byn_01"))
-                .andExpect(jsonPath("$.arguments.counterparty_id").value("cp_rent_01"))
-                .andExpect(jsonPath("$.arguments.amount").value("700.00"))
-                .andExpect(jsonPath("$.arguments.purpose").value("Оплата аренды"));
+                .andExpect(jsonPath("$.action").value("bank_read"))
+                .andExpect(jsonPath("$.arguments.operation").value("get_transactions"))
+                .andExpect(jsonPath("$.arguments.filters.payment_id").value("20095001"))
+                .andExpect(jsonPath("$.evidence[0]").value("obs_tx_rent"));
     }
 
     @Test

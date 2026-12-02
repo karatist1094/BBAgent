@@ -7,11 +7,13 @@ import logging
 import os
 import re
 import secrets
+import subprocess
 import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from urllib.parse import quote, urlencode, urlsplit
 from uuid import UUID, uuid4
 
@@ -19,18 +21,21 @@ import httpx
 import psycopg
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
+from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.formparsers import MultiPartException, MultiPartParser
 
 from .db import MemoryWebStore, PostgresWebStore
 from .demo import run_demo
+from .documents import MAX_DOCUMENT_BYTES, DocumentError, recognize_document
 
 _IBAN_RE = re.compile(r"\b([A-Z]{2}\d{2}[A-Z0-9]{4,24})([A-Z0-9]{4})\b")
 _PHONE_RE = re.compile(r"(?:\+?375|80)[\s\-()]*(?:\d{2})[\s\-()]*\d{3}[\s\-]*\d{2}[\s\-]*\d{2}")
@@ -83,7 +88,7 @@ SESSION_TTL_SECONDS = int(os.getenv("BBAGENT_SESSION_TTL", "28800"))
 BANK_TIMEOUT = float(os.getenv("BBAGENT_BANK_TIMEOUT", "3.0"))
 PROFILE_TIMEOUT = float(os.getenv("BBAGENT_PROFILE_TIMEOUT", "3.0"))
 AUTH_TIMEOUT = float(os.getenv("BBAGENT_AUTH_TIMEOUT", "5.0"))
-VOICE_TIMEOUT = float(os.getenv("BBAGENT_VOICE_TIMEOUT", "30.0"))
+VOICE_TIMEOUT = float(os.getenv("BBAGENT_VOICE_TIMEOUT", "90.0"))
 MAX_VOICE_BYTES = 10 * 1024 * 1024
 ALLOWED_VOICE_MIME_TYPES = frozenset({
     "audio/webm", "audio/ogg", "audio/wav", "audio/x-wav", "audio/mpeg",
@@ -92,6 +97,7 @@ ALLOWED_VOICE_MIME_TYPES = frozenset({
 
 CHAT_RATE_LIMIT = os.getenv("BBAGENT_CHAT_RATE_LIMIT", "30/minute")
 VOICE_RATE_LIMIT = os.getenv("BBAGENT_VOICE_RATE_LIMIT", "10/minute")
+DOCUMENT_SLOTS = asyncio.Semaphore(2)
 OTP_RATE_LIMIT = os.getenv("BBAGENT_OTP_RATE_LIMIT", "10/minute")
 CONFIRM_RATE_LIMIT = os.getenv("BBAGENT_CONFIRM_RATE_LIMIT", "10/minute")
 limiter = Limiter(
@@ -121,7 +127,7 @@ STATE_TO_STATUS = {
     "PROCESSING": "submitting",
     "WAITING_CONFIRMATION": "waiting_confirmation",
     "WAITING_CLARIFICATION": "clarify",
-    "WAITING_DOCUMENTS": "submitting",
+    "WAITING_DOCUMENTS": "waiting_documents",
     "COMPLETED": "complete",
     "CANCELLED": "cancelled",
     "FAILED": "failed",
@@ -140,6 +146,7 @@ DEFAULT_ANSWERS = {
     "working": "Обрабатываем запрос…",
     "submitting": "Ожидаем ответ банка…",
     "waiting_confirmation": "Черновик готов. Проверьте реквизиты и подтвердите отправку.",
+    "waiting_documents": "Банк ожидает документы.",
     "clarify": "Уточните детали запроса.",
     "complete": "Запрос выполнен.",
     "cancelled": "Черновик отменён. Платёж не отправлен.",
@@ -257,7 +264,7 @@ def find_payment(owner, payment_id):
     return found
 
 
-def normalize_run_updated(current: dict, data: dict) -> dict:
+def normalize_run_updated(current: dict, data: dict, event_time: str | None = None) -> dict:
     """Normalize coordinator/MX RunUpdated payload (kafka.schema.json) into the web UI snapshot."""
     version = int(data["version"])
     state = data.get("state")
@@ -338,7 +345,7 @@ def normalize_run_updated(current: dict, data: dict) -> dict:
         or bank_info.get("next_step")
         or bank_info.get("reason")
         or (bank_status if isinstance(bank_status, str) and bank_info else None)
-        or current.get("answer")
+        or (current.get("answer") if status == current.get("status") else None)
         or DEFAULT_ANSWERS.get(status, "Обрабатываем запрос…")
     )
 
@@ -348,8 +355,24 @@ def normalize_run_updated(current: dict, data: dict) -> dict:
         "answer": answer,
         "upstream_version": version,
     }
+    if status == "working" and data.get("activity") in ("assistant", "bank", "rules", "draft"):
+        updated["activity"] = data["activity"]
     if payment is not None:
         updated["payment"] = payment
+        history = current.get("payment_history", []) if payment["id"] == (current.get("payment") or {}).get("id") else []
+        bank_code = bank_info.get("status")
+        bank_version = bank_info.get("state_version")
+        if (
+            bank_info.get("payment_id") == payment["id"]
+            and type(bank_version) is int
+            and isinstance(bank_code, str)
+            and (not history or bank_version > history[-1]["version"])
+        ):
+            history = (history + [{
+                "version": bank_version, "code": bank_code, "label": bank_status or bank_code, "at": event_time,
+            }])[-24:]
+        if history:
+            updated["payment_history"] = history
     if bank_status is not None:
         updated["bank_status"] = str(bank_status)
     if document_date is not None:
@@ -362,7 +385,9 @@ def normalize_run_updated(current: dict, data: dict) -> dict:
         updated["confirmed_at"] = confirmed_at
     if balance is not None:
         updated["balance"] = str(balance)
-    next_step = data.get("next_step") or bank_info.get("next_step") or current.get("next_step")
+    next_step = data.get("next_step") or bank_info.get("next_step")
+    if next_step is None and not bank_info and status == current.get("status"):
+        next_step = current.get("next_step")
     if next_step is not None:
         updated["next_step"] = next_step
 
@@ -420,7 +445,7 @@ async def bridge():
                                 current = json.loads(row["data"])
                                 if version <= current.get("upstream_version", -1):
                                     continue
-                                replace(row, normalize_run_updated(current, data))
+                                replace(row, normalize_run_updated(current, data, event.get("timestamp")))
                             except (KeyError, ValueError, TypeError, json.JSONDecodeError):
                                 continue
                     if batches:
@@ -774,6 +799,12 @@ async def voice_transcribe(request: Request):
     if len(content) > MAX_VOICE_BYTES:
         raise HTTPException(413, "Аудиофайл слишком большой (максимум 10 МБ).")
     req_id = _valid_uuid(request.headers.get("x-request-id"))
+    if "application/x-ndjson" in request.headers.get("accept", ""):
+        return StreamingResponse(
+            _voice_events(content, content_type, req_id),
+            media_type="application/x-ndjson",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )
     try:
         async with httpx.AsyncClient(timeout=VOICE_TIMEOUT, trust_env=False) as client:
             res = await client.post(
@@ -781,12 +812,15 @@ async def voice_transcribe(request: Request):
                 files={"file": ("voice", content, content_type)},
                 headers={"X-Request-ID": req_id},
             )
+    except httpx.TimeoutException:
+        logger.warning("Voice upstream timed out bytes=%d mime=%s", len(content), content_type)
+        raise HTTPException(504, "Распознавание заняло больше времени. Запись сохранена для повтора.") from None
     except httpx.HTTPError:
         logger.warning("Voice upstream unavailable bytes=%d mime=%s", len(content), content_type)
-        raise HTTPException(503, "Сервис распознавания речи временно недоступен.")
+        raise HTTPException(503, "Сервис распознавания речи временно недоступен. Повторите отправку записи.") from None
     logger.info("Voice transcribe bytes=%d mime=%s status=%d", len(content), content_type, res.status_code)
     if res.status_code >= 500:
-        raise HTTPException(503, "Сервис распознавания речи временно недоступен.")
+        raise HTTPException(503, "Распознавание пока недоступно. Повторите отправку записи через несколько секунд.")
     if res.status_code >= 400:
         raise HTTPException(422, "Не удалось распознать речь. Попробуйте записать ещё раз.")
     try:
@@ -804,6 +838,88 @@ async def voice_transcribe(request: Request):
         "language": payload["language"],
         "duration_ms": payload["duration_ms"],
     }
+
+
+async def _voice_events(content: bytes, content_type: str, req_id: str):
+    unavailable = "Распознавание пока недоступно. Запись сохранена для повтора."
+    try:
+        async with (
+            httpx.AsyncClient(timeout=VOICE_TIMEOUT, trust_env=False) as client,
+            client.stream(
+                "POST", VOICE_URL, files={"file": ("voice", content, content_type)},
+                headers={"X-Request-ID": req_id, "Accept": "application/x-ndjson"},
+            ) as response,
+        ):
+            response.raise_for_status()
+            if response.headers.get("content-type", "").startswith("application/json"):
+                event = json.loads(await response.aread())
+                if isinstance(event, dict) and isinstance(event.get("text"), str) and len(event["text"]) <= 4000:
+                    yield json.dumps({"type": "final", "text": event["text"]}) + "\n"
+                    return
+                raise ValueError("Invalid voice response")
+            async for line in response.aiter_lines():
+                event = json.loads(line)
+                if not isinstance(event, dict):
+                    raise ValueError("Invalid voice event")
+                kind = event.get("type")
+                if kind == "error":
+                    if event.get("code") == 422:
+                        unavailable = "Не удалось распознать речь. Попробуйте записать ещё раз."
+                    break
+                text = event.get("text")
+                if kind not in ("partial", "final") or not isinstance(text, str) or len(text) > 4000:
+                    raise ValueError("Invalid voice event")
+                yield json.dumps({"type": kind, "text": text}, ensure_ascii=False) + "\n"
+                if kind == "final":
+                    return
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("Voice stream failed type=%s", type(exc).__name__)
+    yield json.dumps({"type": "error", "detail": unavailable}, ensure_ascii=False) + "\n"
+
+
+@app.post("/api/documents/recognize")
+@limiter.limit("10/minute")
+async def document_recognize(request: Request):
+    verify(request)
+    if not request.headers.get("content-type", "").lower().startswith("multipart/form-data;"):
+        raise HTTPException(422, "Выберите файл для распознавания.")
+    if DOCUMENT_SLOTS.locked():
+        raise HTTPException(429, "Распознавание занято. Повторите попытку через несколько секунд.")
+
+    class UploadTooLarge(MultiPartException):
+        pass
+
+    async def bounded_body():
+        size = 0
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > MAX_DOCUMENT_BYTES + 16 * 1024:
+                raise UploadTooLarge("Document exceeds upload limit")
+            yield chunk
+
+    async with DOCUMENT_SLOTS:
+        try:
+            form = await MultiPartParser(request.headers, bounded_body(), max_files=1, max_fields=0).parse()
+        except UploadTooLarge:
+            raise HTTPException(413, "Файл слишком большой. Максимум 8 МБ.") from None
+        except MultiPartException:
+            raise HTTPException(422, "Не удалось загрузить файл.") from None
+        try:
+            file = form.get("file")
+            if not isinstance(file, UploadFile) or not file.filename:
+                raise HTTPException(422, "Выберите файл для распознавания.")
+            filename = file.filename
+            content = await file.read(MAX_DOCUMENT_BYTES + 1)
+        finally:
+            await form.close()
+        if len(content) > MAX_DOCUMENT_BYTES:
+            raise HTTPException(413, "Файл слишком большой. Максимум 8 МБ.")
+        if not content:
+            raise HTTPException(422, "Файл пуст.")
+        try:
+            return await run_in_threadpool(recognize_document, filename, content)
+        except DocumentError as exc:
+            raise HTTPException(422, str(exc)) from None
 
 
 @app.get("/runs")
@@ -848,6 +964,37 @@ async def events(run_id: str, request: Request, after: int = -1):
 
     return StreamingResponse(stream(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+def _speech_file(text: str) -> Path:
+    with NamedTemporaryFile(prefix="bbagent-speech-", suffix=".wav", delete=False) as output:
+        path = Path(output.name)
+    try:
+        subprocess.run(
+            ["espeak-ng", "-b", "1", "-v", "ru", "-s", "180", "-w", str(path), "--stdin"],
+            input=text.encode("utf-8"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            check=True, timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        path.unlink(missing_ok=True)
+        logger.warning("Speech synthesis failed type=%s", type(exc).__name__)
+        raise HTTPException(503, "Озвучивание ответа временно недоступно.") from None
+    return path
+
+
+@app.get("/runs/{run_id}/speech")
+@limiter.limit("12/minute")
+async def run_speech(run_id: str, request: Request):
+    row = owned(session(request)["id"], run_id)
+    data = json.loads(row["data"])
+    text = data.get("answer")
+    if data["status"] in {"working", "submitting"} or not isinstance(text, str) or not text.strip():
+        raise HTTPException(409, "Ответ ещё не готов к озвучиванию.")
+    path = await run_in_threadpool(_speech_file, text[:4000])
+    return FileResponse(
+        path, media_type="audio/wav", headers={"Cache-Control": "private, no-store"},
+        background=BackgroundTask(path.unlink, missing_ok=True),
+    )
 
 
 class Version(BaseModel):
@@ -983,13 +1130,19 @@ def _commit_sign_outcome(actor, row, payment_id: str, version: int, decision: st
     if BROKERS:
         if outcome["bank_status"] in REJECTED_BANK_STATUSES:
             next_status = "failed"
+        elif outcome["bank_status"] in {"CANCELLED", "Отменён"}:
+            next_status = "cancelled"
         elif outcome["bank_status"] in FINAL_BANK_STATUSES:
             next_status = "complete"
         else:
             next_status = "submitting"
     else:
         next_status = "complete"
-    replace(latest, current | outcome | {"status": next_status, "answer": outcome["bank_status"], "trace": trace})
+    projected_status = (current.get("bank_result") or {}).get("status")
+    if BROKERS and current.get("payment_history") and projected_status != "AWAITING_CONFIRMATION":
+        replace(latest, current | {"confirmed_at": outcome["confirmed_at"], "trace": trace})
+    else:
+        replace(latest, current | outcome | {"status": next_status, "answer": outcome["bank_status"], "trace": trace})
     if BROKERS:
         emit("PaymentApproved", row, {
             "command_id": decision,

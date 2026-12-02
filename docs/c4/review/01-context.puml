@@ -1,0 +1,21 @@
+@startuml
+skinparam linetype ortho
+skinparam shadowing false
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName SansSerif
+skinparam defaultFontColor #20384A
+skinparam ArrowColor #395A70
+skinparam nodesep 40
+skinparam ranksep 44
+title BBAgent  |  Для кого работает система
+rectangle "**Предприниматель или сотрудник**\nЗапрашивает остаток и выписку,\nготовит платёж в чате" as client #DFECF9
+rectangle "**Уполномоченный подписант**\nПроверяет получателя и сумму,\nподтверждает платёж кодом" as signer #DFECF9
+rectangle "**Администратор**\nУправляет пользователями\nи их ролями" as admin #DFECF9
+rectangle "**BBAgent**\nБанковский ассистент для ИП\nПоказывает данные по счетам, готовит черновики\nи отслеживает статус платежа в демобанке" as sys #B7DFD7
+rectangle "**Сервис языковой модели**\nВ профиле live предлагает следующий шаг.\nВ демопрофиле test ответ формируется локально." as llm #F6E5C5
+client -down-> sys
+signer -down-> sys
+admin -down-> sys
+sys -down-> llm
+caption Один человек может и подготовить, и подписать платёж, если у него есть право подписи.
+@enduml

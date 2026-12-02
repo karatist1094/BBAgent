@@ -16,6 +16,7 @@ import java.time.YearMonth;
 import java.time.temporal.TemporalAdjusters;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -333,11 +334,18 @@ final class FakeScenarioResolver {
         } else if (hasAccountOrBalance(ctx.observations())) {
             sb.append(formatBalanceSummary(ctx.observations()));
         } else {
-            String lastStep = findLastStepSummary(ctx.history());
-            if (lastStep != null) {
-                sb.append(lastStep);
+            String previous = ctx.history().reversed().stream()
+                    .filter(item -> "assistant".equals(text(item, "role")))
+                    .map(item -> text(item, "content"))
+                    .filter(java.util.Objects::nonNull)
+                    .findFirst().orElse("");
+            if (previous.startsWith("Такой запрос не поддерживается")) {
+                sb.append("не удалось определить банковское действие по сообщению. "
+                        + "Для платежа можно указать получателя, сумму, валюту и назначение.");
+            } else if (previous.endsWith("?") || previous.startsWith("Укажите") || previous.startsWith("Уточните")) {
+                sb.append("для продолжения нужно уточнить сведения. Последний вопрос: ").append(previous);
             } else {
-                sb.append("недостаточно подтверждённых наблюдений в текущей сессии для более точного вывода.");
+                sb.append("недостаточно подтверждённых банковских данных для более точного вывода.");
             }
         }
         return answerJson(ctx.stepId(), sb.toString(), sources, List.of(), null, allObsIds);
@@ -448,9 +456,12 @@ final class FakeScenarioResolver {
         BigDecimal shortfallVal = parseDecimal(shortfall);
         boolean hasShortfall = shortfallVal != null && shortfallVal.compareTo(BigDecimal.ZERO) > 0;
 
-        String scopeLabel = (accountId != null && !"ALL".equalsIgnoreCase(accountId) && !"all_byn".equalsIgnoreCase(accountId))
-                ? "по счёту " + accountId
-                : "по всем счетам в " + currency;
+        String bankScope = text(fc, "account_scope_label");
+        boolean aggregate = accountId == null || accountId.toUpperCase(Locale.ROOT).startsWith("ALL");
+        String scopeLabel = aggregate ? "по всем счетам в " + currency : "по счёту " + accountId;
+        if (bankScope != null && !aggregate) {
+            scopeLabel = "по данным банка для счёта " + accountId;
+        }
         String dateLabel = targetDate != null ? " на " + targetDate : "";
 
         StringBuilder sb = new StringBuilder();
@@ -473,6 +484,14 @@ final class FakeScenarioResolver {
                 || (fc.path("data_gaps").isArray() && !fc.path("data_gaps").isEmpty());
         if (incomplete) {
             sb.append(" Итог условный: история операций неполная.");
+        }
+
+        String snapshot = text(fc, "balance_as_of");
+        if (snapshot != null) {
+            sb.append(" Дата банковского снимка: ").append(snapshot).append(".");
+        }
+        if (text(fc, "planned_purchase_amount") == null) {
+            sb.append(" Укажите сумму платежа, чтобы проверить, хватит ли денег.");
         }
 
         List<String> assumptions = new ArrayList<>();
@@ -506,7 +525,7 @@ final class FakeScenarioResolver {
                 : null;
         List<String> sources = new ArrayList<>();
         sources.add(obsId);
-        if (accountId != null && !"ALL".equalsIgnoreCase(accountId) && !"all_byn".equalsIgnoreCase(accountId)) {
+        if (!aggregate) {
             sources.add(accountId);
         }
         String forecastId = text(fc, "forecast_id");
@@ -595,47 +614,20 @@ final class FakeScenarioResolver {
         if (txObs != null) {
             String txObsId = text(txObs, "id");
             JsonNode chosen = selectBestRepeatTransaction(txObs.path("transactions"), ctx.message());
-            if (chosen != null) {
-                String accountId = text(chosen, "account_id");
-                String counterpartyId = text(chosen, "counterparty_id");
-                String counterpartyName = text(chosen, "counterparty_name");
-                String amount = text(chosen, "amount");
-                String currency = nonBlankOrDefault(text(chosen, "currency"), "BYN");
-                String purpose = text(chosen, "purpose");
-                String docId = stringValue(chosen.get("document_id"));
-
-                if (accountId != null && counterpartyId != null && amount != null && purpose != null
-                        && ctx.allowed().contains("draft")) {
-                    ObjectNode args = MAPPER.createObjectNode()
-                            .put("account_id", accountId)
-                            .put("counterparty_id", counterpartyId)
-                            .put("amount", amount)
-                            .put("currency", currency)
-                            .put("purpose", purpose);
-                    if (docId != null) {
-                        args.put("source_document_id", docId);
-                    }
-                    return decisionJson(ctx.stepId(), "draft", args, List.of(txObsId));
-                }
-                if (counterpartyId == null && counterpartyName != null && ctx.allowed().contains("bank_read")) {
-                    ObjectNode filters = MAPPER.createObjectNode().put("query", counterpartyName);
-                    return bankReadJson(ctx.stepId(), "find_counterparty", filters, List.of(txObsId));
-                }
+            String documentId = chosen == null ? null : stringValue(chosen.get("document_id"));
+            if (documentId != null && ctx.allowed().contains("bank_read")) {
+                ObjectNode filters = MAPPER.createObjectNode().put("payment_id", documentId);
+                return bankReadJson(ctx.stepId(), "get_transactions", filters, List.of(txObsId));
             }
             if (ctx.allowed().contains("clarify")) {
                 ObjectNode args = MAPPER.createObjectNode()
                         .put("question", "Уточните, какой платёж повторить.");
-                args.putArray("candidate_ids");
-                ArrayNode options = args.putArray("options");
-                int added = 0;
+                ArrayNode candidateIds = args.putArray("candidate_ids");
+                Set<String> seen = new HashSet<>();
                 for (JsonNode tx : txObs.path("transactions")) {
-                    String cp = nonBlankOrDefault(text(tx, "counterparty_name"), "Контрагент");
-                    String amt = nonBlankOrDefault(text(tx, "amount"), "");
-                    String ccy = nonBlankOrDefault(text(tx, "currency"), "BYN");
-                    String date = nonBlankOrDefault(text(tx, "date"), "");
-                    options.add((cp + " — " + amt + " " + ccy + (date.isEmpty() ? "" : " (" + date + ")")).trim());
-                    if (++added >= 5) {
-                        break;
+                    String candidateId = stringValue(tx.get("document_id"));
+                    if (candidateId != null && isDebitTransaction(tx) && seen.add(candidateId)) {
+                        candidateIds.add(candidateId);
                     }
                 }
                 return decisionJson(ctx.stepId(), "clarify", args, List.of(txObsId));
@@ -755,8 +747,7 @@ final class FakeScenarioResolver {
         sources.add(txObsId);
 
         for (JsonNode tx : txArray) {
-            String dir = text(tx, "direction");
-            if (dir != null && !"debit".equalsIgnoreCase(dir) && !"OUT".equalsIgnoreCase(dir)) {
+            if (!isDebitTransaction(tx)) {
                 continue;
             }
             BigDecimal amt = parseDecimal(text(tx, "amount"));
@@ -1040,31 +1031,33 @@ final class FakeScenarioResolver {
     }
 
     private static String formatBalanceSummary(List<JsonNode> observations) {
-        List<String> balances = new ArrayList<>();
-        Set<String> seenCurrencies = new LinkedHashSet<>();
-        for (JsonNode obs : observations) {
-            if (obs.path("accounts").isArray()) {
-                for (JsonNode acc : obs.path("accounts")) {
-                    String cur = text(acc, "currency");
-                    String avail = nonBlankOrDefault(text(acc, "available"), text(acc, "balance"));
-                    if (cur != null && avail != null && seenCurrencies.add(cur)) {
-                        balances.add(avail + " " + cur);
-                    }
+        Map<String, BigDecimal> totals = new LinkedHashMap<>();
+        Set<String> seenAccounts = new LinkedHashSet<>();
+        for (JsonNode observation : observations) {
+            if (observation.path("accounts").isArray()) {
+                for (JsonNode account : observation.path("accounts")) {
+                    addAccountBalance(totals, seenAccounts, account);
                 }
             }
-            if (obs.hasNonNull("balance") && obs.path("balance").isObject()) {
-                JsonNode bal = obs.path("balance");
-                String cur = text(bal, "currency");
-                String avail = nonBlankOrDefault(text(bal, "available"), text(bal, "balance"));
-                if (cur != null && avail != null && seenCurrencies.add(cur)) {
-                    balances.add(avail + " " + cur);
-                }
+            if (observation.path("balance").isObject()) {
+                addAccountBalance(totals, seenAccounts, observation.path("balance"));
             }
         }
-        if (balances.isEmpty()) {
+        if (totals.isEmpty()) {
             return "Информация об остатках недоступна.";
         }
+        List<String> balances = totals.entrySet().stream()
+                .map(entry -> formatAmount(entry.getValue()) + " " + entry.getKey()).toList();
         return "Доступно " + String.join(" и ", balances) + ".";
+    }
+
+    private static void addAccountBalance(Map<String, BigDecimal> totals, Set<String> seenAccounts, JsonNode account) {
+        String currency = text(account, "currency");
+        String id = text(account, "account_id");
+        BigDecimal amount = parseDecimal(nonBlankOrDefault(text(account, "available"), text(account, "balance")));
+        if (currency != null && amount != null && (id == null || seenAccounts.add(id))) {
+            totals.merge(currency, amount, BigDecimal::add);
+        }
     }
 
     private static Optional<EntityRef> findCounterpartyId(List<JsonNode> observations) {
@@ -1233,16 +1226,6 @@ final class FakeScenarioResolver {
         return null;
     }
 
-    private static String findLastStepSummary(List<JsonNode> history) {
-        for (int i = history.size() - 1; i >= 0; i--) {
-            JsonNode item = history.get(i);
-            if ("step".equals(text(item, "role"))) {
-                return text(item, "content");
-            }
-        }
-        return null;
-    }
-
     private static boolean isCancelIntent(String msgLower) {
         return containsAny(msgLower, "отмен") && !containsAny(msgLower, "отменён", "отменен", "статус");
     }
@@ -1314,6 +1297,17 @@ final class FakeScenarioResolver {
             return null;
         }
         String msgLower = message.toLowerCase(Locale.ROOT);
+        String prefix = "повтори документ ";
+        if (msgLower.startsWith(prefix)) {
+            String selectedId = message.substring(prefix.length()).strip();
+            for (JsonNode tx : txArray) {
+                if (isDebitTransaction(tx) && selectedId.equals(stringValue(tx.get("document_id")))) {
+                    return tx;
+                }
+            }
+            return null;
+        }
+
         String queryStem = extractTransactionSearchQuery(message);
         List<JsonNode> candidates = new ArrayList<>();
         for (JsonNode tx : txArray) {
@@ -1331,22 +1325,22 @@ final class FakeScenarioResolver {
                 candidates.add(tx);
             }
         }
-        if (candidates.isEmpty()) {
-            for (JsonNode tx : txArray) {
-                String dir = text(tx, "direction");
-                if (dir == null || "debit".equalsIgnoreCase(dir) || "OUT".equalsIgnoreCase(dir)) {
-                    candidates.add(tx);
-                }
+        if (candidates.size() == 1) {
+            return candidates.getFirst();
+        }
+        if (candidates.size() > 1 && msgLower.contains("последн")) {
+            candidates.sort(Comparator.comparing((JsonNode tx) -> nonBlankOrDefault(text(tx, "date"), "")).reversed());
+            String latestDate = text(candidates.get(0), "date");
+            if (latestDate != null && !latestDate.equals(text(candidates.get(1), "date"))) {
+                return candidates.getFirst();
             }
         }
-        if (candidates.isEmpty()) {
-            return null;
-        }
-        if (candidates.size() == 1 || msgLower.contains("последн")) {
-            candidates.sort(Comparator.comparing((JsonNode tx) -> nonBlankOrDefault(text(tx, "date"), "")).reversed());
-            return candidates.get(0);
-        }
         return null;
+    }
+
+    private static boolean isDebitTransaction(JsonNode transaction) {
+        String direction = text(transaction, "direction");
+        return direction == null || "debit".equalsIgnoreCase(direction) || "OUT".equalsIgnoreCase(direction);
     }
 
     private static Optional<DraftRef> findDraftRef(List<JsonNode> observations, List<JsonNode> history) {

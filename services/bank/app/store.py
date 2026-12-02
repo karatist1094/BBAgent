@@ -672,6 +672,9 @@ class BankStore:
             raise BankError(404, "CLIENT_NOT_FOUND", f"Клиент с id={client_id} не найден")
         return json.loads(_json(client))
 
+    def preferred_debit_accounts(self, client_id: int) -> frozenset[str]:
+        return frozenset(self._seed.get("preferred_debit_accounts", {}).get(str(client_id), []))
+
     def client_counterparties(
         self, client_id: int, *, name: str | None = None, unp: str | None = None
     ) -> list[dict[str, Any]]:

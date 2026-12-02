@@ -1,16 +1,23 @@
 from __future__ import annotations
 
+import asyncio
+import base64
+import json
 import logging
 import os
 import re
 import subprocess
 import threading
 import time
+import wave
 from contextlib import asynccontextmanager
+from io import BytesIO
 from typing import Any
 
+import httpx
 import numpy as np
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
@@ -24,6 +31,10 @@ except ImportError:  # pragma: no cover - allows unit tests to mock WhisperModel
 logger = logging.getLogger("bbagent.voice")
 
 MAX_UPLOAD_BYTES = int(os.getenv("VOICE_MAX_UPLOAD_BYTES", str(10 * 1024 * 1024)))
+VOICE_PROVIDER = os.getenv("VOICE_PROVIDER", "local").strip().lower()
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
+OPENROUTER_STT_MODEL = os.getenv("OPENROUTER_STT_MODEL", "openai/whisper-large-v3").strip()
+OPENROUTER_TRANSCRIPTIONS_URL = "https://openrouter.ai/api/v1/audio/transcriptions"
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", "small")
 WHISPER_DEVICE = os.getenv("WHISPER_DEVICE", "cpu")
 WHISPER_COMPUTE_TYPE = os.getenv("WHISPER_COMPUTE_TYPE", "int8")
@@ -35,6 +46,7 @@ WHISPER_VAD_FILTER = os.getenv("WHISPER_VAD_FILTER", "true").strip().lower() in 
 }
 WHISPER_LANGUAGE = os.getenv("WHISPER_LANGUAGE", "").strip() or None
 WHISPER_DOWNLOAD_ROOT = os.getenv("WHISPER_DOWNLOAD_ROOT", "").strip() or None
+WHISPER_BEAM_SIZE = int(os.getenv("WHISPER_BEAM_SIZE", "1"))
 
 SAMPLE_RATE = 16_000
 MAX_AUDIO_SECONDS = 60
@@ -45,11 +57,29 @@ ALLOWED_AUDIO_MIMES = frozenset({
     "audio/mp3", "audio/mp4", "audio/m4a", "audio/flac", "video/webm",
 })
 
+async def warm_model() -> None:
+    try:
+        await run_in_threadpool(get_whisper_model)
+        logger.info("Whisper model is ready")
+    except Exception as exc:
+        logger.error("Whisper warmup failed type=%s", type(exc).__name__)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    if os.getenv("HF_HUB_OFFLINE") == "1":
-        await run_in_threadpool(get_whisper_model)
-    yield
+    if VOICE_PROVIDER not in {"local", "openrouter"}:
+        raise RuntimeError("VOICE_PROVIDER must be local or openrouter")
+    if VOICE_PROVIDER == "openrouter":
+        if not OPENROUTER_API_KEY or not OPENROUTER_STT_MODEL:
+            raise RuntimeError("OpenRouter transcription requires an API key and a model")
+        yield
+        return
+    warmup = asyncio.create_task(warm_model())
+    try:
+        yield
+    finally:
+        if not warmup.done():
+            warmup.cancel()
 
 
 app = FastAPI(title="BBAgent Voice Transcription Service", version="1.0.0", lifespan=lifespan)
@@ -121,6 +151,8 @@ async def _read_bounded(file: UploadFile, max_bytes: int) -> bytes:
 
 @app.get("/health")
 def health() -> dict[str, Any]:
+    if VOICE_PROVIDER == "openrouter":
+        return {"status": "ok", "provider": VOICE_PROVIDER, "model": OPENROUTER_STT_MODEL}
     return {
         "status": "ok",
         "model": WHISPER_MODEL,
@@ -128,6 +160,13 @@ def health() -> dict[str, Any]:
         "compute_type": WHISPER_COMPUTE_TYPE,
         "vad_filter": WHISPER_VAD_FILTER,
     }
+
+
+@app.get("/ready")
+def readiness():
+    if VOICE_PROVIDER == "local" and _model_instance is None:
+        raise HTTPException(503, "Speech model is warming up")
+    return {"status": "ready"}
 
 
 def _decode_audio(payload: bytes) -> bytes:
@@ -153,35 +192,116 @@ def _decode_audio(payload: bytes) -> bytes:
     return decoded
 
 
-def _transcribe(payload: bytes) -> TranscribeResponse:
-    started = time.perf_counter()
-    samples = _decode_audio(payload)
+def _transcribe_local(samples: bytes):
     audio = np.frombuffer(samples, dtype="<i2").astype(np.float32) / 32768.0
     try:
         segments, info = get_whisper_model().transcribe(
-            audio, vad_filter=WHISPER_VAD_FILTER, language=WHISPER_LANGUAGE
+            audio, vad_filter=WHISPER_VAD_FILTER, language=WHISPER_LANGUAGE,
+            beam_size=WHISPER_BEAM_SIZE, best_of=WHISPER_BEAM_SIZE,
         )
-        text = " ".join(segment.text for segment in segments)
-        text = " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", " ", text).split())
-        text = text[:MAX_TRANSCRIPT_CHARS]
         language = info.language or WHISPER_LANGUAGE or "unknown"
+        for segment in segments:
+            yield segment.text, language
+        yield "", language
     except Exception as exc:
         logger.error("Speech inference failed type=%s", type(exc).__name__)
         raise HTTPException(503, "Speech inference is unavailable") from exc
+
+
+def _transcribe_openrouter(samples: bytes) -> tuple[str, str]:
+    with BytesIO() as audio:
+        with wave.open(audio, "wb") as wav:
+            wav.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
+            wav.writeframes(samples)
+        encoded = base64.b64encode(audio.getvalue()).decode("ascii")
+
+    request_body = {
+        "model": OPENROUTER_STT_MODEL,
+        "input_audio": {"format": "wav", "data": encoded},
+        "provider": {"zdr": True, "data_collection": "deny"},
+    }
+    if WHISPER_LANGUAGE:
+        request_body["language"] = WHISPER_LANGUAGE
+
+    try:
+        with httpx.Client(
+            timeout=httpx.Timeout(65.0, connect=5.0), follow_redirects=False, trust_env=False,
+        ) as client:
+            response = client.post(
+                OPENROUTER_TRANSCRIPTIONS_URL,
+                headers={"Authorization": f"Bearer {OPENROUTER_API_KEY}"},
+                json=request_body,
+            )
+            response.raise_for_status()
+            result = response.json()
+    except httpx.HTTPStatusError as exc:
+        logger.warning("OpenRouter transcription failed status=%d", exc.response.status_code)
+        raise HTTPException(503, "Speech inference is unavailable") from None
+    except (httpx.RequestError, ValueError) as exc:
+        logger.warning("OpenRouter transcription failed type=%s", type(exc).__name__)
+        raise HTTPException(503, "Speech inference is unavailable") from None
+
+    if not isinstance(result, dict) or not isinstance(result.get("text"), str):
+        logger.warning("OpenRouter transcription returned an invalid response")
+        raise HTTPException(503, "Speech inference is unavailable")
+    return result["text"], WHISPER_LANGUAGE or "unknown"
+
+
+def _transcription_events(payload: bytes):
+    started = time.perf_counter()
+    samples = _decode_audio(payload)
+    text = ""
+    language = "unknown"
+    parts = [_transcribe_openrouter(samples)] if VOICE_PROVIDER == "openrouter" else _transcribe_local(samples)
+    for part, language in parts:
+        clean = " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", " ", part).split())
+        if clean:
+            text = f"{text} {clean}".strip()[:MAX_TRANSCRIPT_CHARS]
+            if VOICE_PROVIDER == "local":
+                yield {"type": "partial", "text": text}
+            if len(text) == MAX_TRANSCRIPT_CHARS:
+                break
     duration_ms = len(samples) * 1000 // (2 * SAMPLE_RATE)
     logger.info(
         "Transcribed bytes=%d duration_ms=%d latency_ms=%d",
         len(payload), duration_ms, int((time.perf_counter() - started) * 1000),
     )
-    return TranscribeResponse(text=text, language=language, duration_ms=duration_ms)
+    yield {"type": "final", "text": text, "language": language, "duration_ms": duration_ms}
+
+
+def _transcribe(payload: bytes) -> TranscribeResponse:
+    for event in _transcription_events(payload):
+        if event["type"] == "final":
+            return TranscribeResponse.model_validate(event)
+    raise RuntimeError("Missing final transcript")
+
+
+async def _stream_transcription(payload: bytes):
+    if not _transcription_slot.acquire(blocking=False):
+        yield '{"type":"error","code":503}\n'
+        return
+    try:
+        events = _transcription_events(payload)
+        while (event := await run_in_threadpool(next, events, None)) is not None:
+            yield json.dumps(event, ensure_ascii=False) + "\n"
+    except HTTPException as exc:
+        yield json.dumps({"type": "error", "code": exc.status_code}) + "\n"
+    finally:
+        _transcription_slot.release()
 
 
 @app.post("/transcribe", response_model=TranscribeResponse)
-async def transcribe(request: Request) -> TranscribeResponse:
+async def transcribe(request: Request):
+    payload = await _parse_audio(request)
+    if "application/x-ndjson" in request.headers.get("accept", ""):
+        return StreamingResponse(
+            _stream_transcription(payload),
+            media_type="application/x-ndjson",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )
     if not _transcription_slot.acquire(blocking=False):
         raise HTTPException(503, "Speech inference is busy")
     try:
-        payload = await _parse_audio(request)
         return await run_in_threadpool(_transcribe, payload)
     finally:
         _transcription_slot.release()

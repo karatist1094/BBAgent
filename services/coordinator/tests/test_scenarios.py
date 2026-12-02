@@ -80,6 +80,7 @@ def test_s1_balance_end_to_end(session_factory, settings) -> None:
     assert outbox_1[0][0] == "ui.events"
     validate_kafka_topic("ui.events", outbox_1[0][1])
     assert outbox_1[0][1]["payload"]["state"] == "RUNNING"
+    assert outbox_1[0][1]["payload"]["activity"] == "assistant"
 
     # 2. Celery worker executes step 1
     res1 = execute_step("run-s1-s1", session_factory=session_factory, settings=settings, http_client=client)
@@ -93,8 +94,11 @@ def test_s1_balance_end_to_end(session_factory, settings) -> None:
     # 3. Orchestrator consumes AgentDecision -> emits Balance to bank.commands
     handle_kafka_batch(session_factory, settings, [("agent.events", json.dumps(agent_dec_evt).encode())])
     outbox_3 = _drain_outbox(session_factory)
-    assert len(outbox_3) == 1
-    topic, bank_cmd_evt = outbox_3[0]
+    assert len(outbox_3) == 2
+    _, bank_progress = next(item for item in outbox_3 if item[0] == "ui.events")
+    validate_kafka_topic("ui.events", bank_progress)
+    assert bank_progress["payload"]["activity"] == "bank"
+    topic, bank_cmd_evt = next(item for item in outbox_3 if item[0] == "bank.commands")
     assert topic == "bank.commands"
     validate_kafka_topic("bank.commands", bank_cmd_evt)
     assert bank_cmd_evt["type"] == "Balance"
@@ -126,7 +130,7 @@ def test_s1_balance_end_to_end(session_factory, settings) -> None:
     # 5. Celery worker executes step 2 -> answer
     res2 = execute_step("run-s1-s2", session_factory=session_factory, settings=settings, http_client=client)
     assert res2["action"] == "answer"
-    outbox_4 = _drain_outbox(session_factory)
+    outbox_4 = [item for item in _drain_outbox(session_factory) if item[0] == "agent.events"]
     assert outbox_4[0][0] == "agent.events"
     handle_kafka_batch(session_factory, settings, [("agent.events", json.dumps(outbox_4[0][1]).encode())])
 
@@ -194,7 +198,7 @@ def test_s4_draft_approval_and_mx_status_flow(session_factory, settings) -> None
     execute_step("run-s4-s1", session_factory=session_factory, settings=settings, http_client=client)
     _, dec1 = _drain_outbox(session_factory)[0]
     handle_kafka_batch(session_factory, settings, [("agent.events", json.dumps(dec1).encode())])
-    _, find_cp_cmd = _drain_outbox(session_factory)[0]
+    _, find_cp_cmd = next(item for item in _drain_outbox(session_factory) if item[0] == "bank.commands")
     validate_kafka_topic("bank.commands", find_cp_cmd)
 
     cp_res = make_envelope(
@@ -214,9 +218,9 @@ def test_s4_draft_approval_and_mx_status_flow(session_factory, settings) -> None
 
     # Step 2: create draft
     execute_step("run-s4-s2", session_factory=session_factory, settings=settings, http_client=client)
-    _, dec2 = _drain_outbox(session_factory)[0]
+    _, dec2 = next(item for item in _drain_outbox(session_factory) if item[0] == "agent.events")
     handle_kafka_batch(session_factory, settings, [("agent.events", json.dumps(dec2).encode())])
-    _, draft_cmd = _drain_outbox(session_factory)[0]
+    _, draft_cmd = next(item for item in _drain_outbox(session_factory) if item[0] == "bank.commands")
     validate_kafka_topic("bank.commands", draft_cmd)
     assert draft_cmd["type"] == "CreateDraft"
 
@@ -615,7 +619,7 @@ def test_run_updated_emits_structured_clarify_forecast_sources_and_trace(session
 
     outbox = _drain_outbox(session_factory)
     ui_events = [evt for topic, evt in outbox if topic == "ui.events"]
-    assert len(ui_events) == 2
+    assert [event["payload"].get("activity") for event in ui_events] == ["assistant", "bank", "assistant", None]
     for evt in ui_events:
         validate_kafka_topic("ui.events", evt)
     final_payload = ui_events[-1]["payload"]

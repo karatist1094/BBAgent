@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import time
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, quote_plus, urlsplit
 from uuid import uuid4
@@ -332,6 +333,59 @@ def test_security_headers_and_pii_masking():
     assert "3012000000000000" not in masked
     assert "191234567" not in masked
     assert "123-45-67" not in masked
+
+
+def test_document_recognition_requires_csrf_and_extracts_labeled_payment_fields():
+    client = TestClient(app)
+    csrf = client.get("/session").json()["csrf"]
+    payload = (
+        "Получатель: ООО Ромашка\nСумма: 100 BYN\n"
+        "Итого к оплате: 123,50 BYN\nНазначение: Услуги\n"
+    ).encode()
+    file = {"file": ("invoice.txt", payload, "text/plain")}
+    assert client.post("/api/documents/recognize", files=file).status_code == 403
+    response = client.post("/api/documents/recognize", files=file, headers={"X-CSRF-Token": csrf})
+    assert response.status_code == 200
+    assert response.json()["fields"] == {
+        "recipient": "ООО Ромашка", "amount": "123.50", "currency": "BYN", "purpose": "Услуги",
+    }
+    assert client.get("/runs").json() == []
+
+
+def test_mx_recognition_validates_bank_examples_and_does_not_change_payment_status():
+    client = TestClient(app)
+    headers = {"X-CSRF-Token": client.get("/session").json()["csrf"]}
+    examples = Path(__file__).resolve().parents[2] / "bank" / "examples"
+    expected = {
+        "pain.001.001.09": {"recipient": "ООО Бета и Гамма", "amount": "500000.00", "currency": "BYN"},
+        "pacs.008.001.08": {"amount": "500000.00"},
+        "pacs.002.001.10": {"status": "ACSC"},
+        "pacs.004.001.09": {"amount": "500000.00", "reasons": ["AC04"]},
+    }
+    for version, fields in expected.items():
+        payload = (examples / f"{version}.xml").read_bytes()
+        response = client.post(
+            "/api/documents/recognize", headers=headers, files={"file": (f"{version}.mx", payload, "application/xml")}
+        )
+        assert response.status_code == 200
+        report = response.json()
+        assert report["method"] == "mx"
+        assert report["fields"] == {}
+        assert report["mx"]["format"] == version
+        assert len(report["mx"]["transactions"]) == 1
+        assert report["mx"]["transactions"][0] | fields == report["mx"]["transactions"][0]
+
+    report_bytes = (examples / "pacs.002.001.10.xml").read_bytes()
+    for invalid in (
+        report_bytes.replace(b"<GrpHdr>", b"<InvalidHeader>").replace(b"</GrpHdr>", b"</InvalidHeader>"),
+        report_bytes.replace(b"<Document", b"<!DOCTYPE Document>\n<Document", 1),
+        b"<Document/>",
+    ):
+        response = client.post(
+            "/api/documents/recognize", headers=headers, files={"file": ("invalid.xml", invalid, "application/xml")}
+        )
+        assert response.status_code == 422
+    assert client.get("/runs").json() == []
 
 
 def test_voice_transcribe_validation_and_proxy():

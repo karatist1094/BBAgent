@@ -67,7 +67,7 @@ def tmp_db_url() -> str:
     with psycopg.connect(admin_dsn, autocommit=True) as conn:
         conn.execute(f'CREATE SCHEMA "{schema}"')
     sep = "&" if "?" in DEFAULT_TEST_PG_URL else "?"
-    test_url = f"{DEFAULT_TEST_PG_URL}{sep}options={quote_plus(f'-csearch_path={schema},public')}"
+    test_url = f"{DEFAULT_TEST_PG_URL}{sep}options={quote_plus(f'-csearch_path={schema}')}"
     try:
         yield test_url
     finally:

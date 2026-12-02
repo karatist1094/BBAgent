@@ -31,6 +31,27 @@ public class StepService {
     }
 
     public StepResponse decide(StepRequest request) {
+        StepResponse safeReply = PaymentIntake.explainOrRefuse(request);
+        if (safeReply != null) {
+            return safeReply;
+        }
+        PaymentIntake.Details details = PaymentIntake.details(request);
+        if (details != null) {
+            StepResponse payment = GroundedBankWorkflow.intakePayment(request, details);
+            if (payment != null) {
+                return decisions.validateDecision(request, payment);
+            }
+        }
+        if (details == null) {
+            StepResponse clarification = PaymentIntake.clarifySpokenTransfer(request);
+            if (clarification != null) {
+                return clarification;
+            }
+        }
+        StepResponse shared = GroundedBankWorkflow.sharedQueries(request);
+        if (shared != null) {
+            return decisions.validateDecision(request, shared);
+        }
         if (prompts.isPiiTokenizationEnabled()
                 && request.getAllowedActions().contains(ActionType.CLARIFY.getValue())
                 && PAYMENT_INTENT.matcher(request.getMessage()).find()
@@ -47,8 +68,13 @@ public class StepService {
         if (!prompts.isPiiTokenizationEnabled()) {
             return decisions.validate(request, llm.generate(prompts.build(request)));
         }
+        StepResponse workflowDecision = GroundedBankWorkflow.decide(request);
+        if (workflowDecision != null) {
+            return decisions.validateDecision(request, workflowDecision);
+        }
         PromptContextBuilder.TokenizedPrompt tokenized = prompts.buildTokenized(request);
         return decisions.validate(request, llm.generate(tokenized.prompt()),
                 decision -> piiTokenizer.detokenize(decision, tokenized.tokenMap()));
     }
+
 }

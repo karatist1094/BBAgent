@@ -123,6 +123,8 @@ final class StepController {
             List<ErrorDetail> details = ex.getDetails().stream()
                     .map(detail -> new ErrorDetail(detail.field(), detail.reason()))
                     .toList();
+            log.warn("Model decision rejected traceId={} stepId={} reasons={}", traceId, stepId,
+                    ex.getDetails().stream().map(detail -> detail.reason()).distinct().toList());
             return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(ErrorResponse.of(
                     ErrorCode.INVALID_MODEL_OUTPUT, "Invalid model decision", traceId, stepId, details));
         } catch (LlmUnavailableException ex) {

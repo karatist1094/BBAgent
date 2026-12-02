@@ -150,19 +150,28 @@ def _build_choices(run: RunRecord, arguments: dict[str, Any]) -> list[dict[str, 
     candidate_ids = arguments.get("candidate_ids") or []
     cand_map: dict[str, dict[str, Any]] = {}
     acc_map: dict[str, dict[str, Any]] = {}
+    transaction_map: dict[str, dict[str, Any]] = {}
     for obs in _loads_list(run.observations_json):
         if not isinstance(obs, dict):
             continue
         if obs.get("kind") == "counterparty_candidates":
             for cand in obs.get("candidates") or []:
-                if isinstance(cand, dict) and cand.get("counterparty_id"):
-                    cand_map[str(cand["counterparty_id"])] = cand
+                if isinstance(cand, dict):
+                    candidate_id = cand.get("id") or cand.get("counterparty_id")
+                    if candidate_id:
+                        cand_map[str(candidate_id)] = cand
         elif obs.get("kind") == "accounts":
             for acc in obs.get("accounts") or []:
                 if isinstance(acc, dict) and acc.get("account_id"):
                     acc_map[str(acc["account_id"])] = acc
+        elif obs.get("kind") == "transactions":
+            for transaction in obs.get("transactions") or []:
+                if isinstance(transaction, dict) and transaction.get("document_id"):
+                    transaction_map[str(transaction["document_id"])] = transaction
 
     choices: list[dict[str, Any]] = []
+    if candidate_ids and all(str(candidate_id) in transaction_map for candidate_id in candidate_ids):
+        options = []
     if isinstance(options, list) and options:
         for idx, opt in enumerate(options):
             if isinstance(opt, dict):
@@ -185,6 +194,12 @@ def _build_choices(run: RunRecord, arguments: dict[str, Any]) -> list[dict[str, 
             if cid_str in cand_map:
                 name = str(cand_map[cid_str].get("name") or cid_str)
                 choices.append({"id": cid_str, "label": name, "message": name})
+            elif cid_str in transaction_map:
+                tx = transaction_map[cid_str]
+                label = " · ".join(str(value) for value in (
+                    tx.get("counterparty_name"), tx.get("date"), tx.get("amount"), tx.get("currency")
+                ) if value)
+                choices.append({"id": cid_str, "label": label or cid_str, "message": f"Повтори документ {cid_str}"})
             elif cid_str in acc_map:
                 acc = acc_map[cid_str]
                 label = f"{cid_str} ({acc.get('currency', '')})".strip()
@@ -201,6 +216,7 @@ def _tx_to_source(tx: dict[str, Any], step_id: str) -> dict[str, Any] | None:
     entry: dict[str, Any] = {
         "id": str(tx_id),
         "type": "transaction",
+        "label": f"Документ №{tx_id}",
         "step_id": step_id,
         "operation": "Transactions",
     }
@@ -280,7 +296,7 @@ def _build_sources(
                                 "id": str(acc["account_id"]),
                                 "type": "account",
                                 "label": f"Счёт {acc['account_id']}",
-                                "amount": str(acc.get("balance", "")),
+                                "amount": str(acc.get("available") or acc.get("balance", "")),
                                 "currency": str(acc.get("currency", "BYN")),
                                 "step_id": step_id,
                                 "operation": "Balance",
@@ -425,6 +441,7 @@ def _emit_run_updated(
     forecast: dict[str, Any] | None = None,
     trace: list[dict[str, Any]] | None = None,
     next_step: str | None = None,
+    activity: str | None = None,
 ) -> None:
     run.version += 1
     payload: dict[str, Any] = {
@@ -452,6 +469,8 @@ def _emit_run_updated(
         payload["trace"] = effective_trace
     if next_step:
         payload["next_step"] = next_step
+    if activity:
+        payload["activity"] = activity
 
     _enqueue_outbox(
         session,
@@ -591,6 +610,10 @@ def _enqueue_next_step(
         )
     )
     run.current_step_id = step_id
+    _emit_run_updated(
+        session, run, settings=settings, trace_id=trace_id, causation_id=causation_id,
+        activity="assistant",
+    )
     return step_id
 
 
@@ -828,22 +851,13 @@ def _handle_chat_submitted(
             "content": message,
         },
     )
-    step_id = _enqueue_next_step(
+    _enqueue_next_step(
         session,
         run,
         settings=settings,
         trace_id=envelope.trace_id,
         causation_id=envelope.event_id,
     )
-    if step_id is not None:
-        _emit_run_updated(
-            session,
-            run,
-            settings=settings,
-            trace_id=envelope.trace_id,
-            causation_id=envelope.event_id,
-            message="Запрос принят в обработку",
-        )
 
 
 def _handle_payment_approved(
@@ -1101,6 +1115,10 @@ def _handle_agent_decision(
             causation_id=envelope.event_id,
             payload=cmd_payload,
         )
+        _emit_run_updated(
+            session, run, settings=settings, trace_id=envelope.trace_id, causation_id=envelope.event_id,
+            activity="bank",
+        )
         return
 
     if action == "search_rules":
@@ -1128,6 +1146,10 @@ def _handle_agent_decision(
             trace_id=envelope.trace_id,
             causation_id=envelope.event_id,
             payload=cmd_payload,
+        )
+        _emit_run_updated(
+            session, run, settings=settings, trace_id=envelope.trace_id, causation_id=envelope.event_id,
+            activity="rules",
         )
         return
 
@@ -1158,6 +1180,10 @@ def _handle_agent_decision(
                 "owner_id": run.owner_id,
                 "arguments": draft_args,
             },
+        )
+        _emit_run_updated(
+            session, run, settings=settings, trace_id=envelope.trace_id, causation_id=envelope.event_id,
+            activity="draft",
         )
         return
 
@@ -1423,6 +1449,13 @@ def _handle_bank_result(
 
         obs_id = _make_obs_id(run, command_id, _loads_list(run.observations_json))
         _append_observation(run, bank_result_to_observation(payload, obs_id))
+        source_id = (fallback_args or {}).get("source_document_id")
+        document_refs = [
+            str(observation["id"])
+            for observation in _loads_list(run.observations_json)
+            if isinstance(observation.get("document"), dict)
+            and observation["document"].get("document_id") == source_id
+        ] if source_id else []
         _emit_run_updated(
             session,
             run,
@@ -1431,6 +1464,7 @@ def _handle_bank_result(
             causation_id=envelope.event_id,
             message="Черновик платежа подготовлен",
             card=card,
+            sources=_build_sources(run, [], document_refs, pending_cmd.step_id or "") or None,
             bank_result=scrub_secrets(payload),
         )
         return
@@ -1467,13 +1501,16 @@ def _handle_bank_result(
 
     obs_id = _make_obs_id(run, command_id, _loads_list(run.observations_json))
     observation = bank_result_to_observation(payload, obs_id)
-    _append_observation(run, observation)
 
     if status_str in ("ERROR", "FAILED", "UNAVAILABLE") and not payload.get("missing_fields"):
         reason = str(payload.get("reason") or "Банк временно недоступен").strip()
         next_step = str(payload.get("next_step") or "").strip() or (
             "Повторите запрос позже или проверьте операцию по выписке."
         )
+        _append_observation(run, {
+            **observation, "bank_operation": operation, "status": status_str,
+            "reason": reason, "next_step": next_step,
+        })
         run.state = "FAILED"
         run.current_step_id = None
         existing_card = json.loads(run.payment_card_json) if run.payment_card_json else None
@@ -1489,6 +1526,8 @@ def _handle_bank_result(
             bank_result=scrub_secrets(payload),
         )
         return
+
+    _append_observation(run, observation)
 
     if pending_cmd.step_id is None:
         if operation in ("EditDraft", "CancelDraft"):

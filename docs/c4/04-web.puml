@@ -18,7 +18,7 @@ rectangle "Keycloak\n[Соседний контейнер]" as kc #E6E8EB
 rectangle "Profile Service\n[Соседний контейнер]" as prof #E6E8EB
 rectangle "Mock Bank\n[Соседний контейнер]" as bank #E6E8EB
 rectangle "Kafka\n[Соседний контейнер]" as kafka #E6E8EB
-database "SQLite · Web\n[Хранилище]" as db #D9EFDF
+database "PostgreSQL · Web\n[Хранилище]" as db #D9EFDF
 
 ui --> auth : Входит
 ui --> chat : Отправляет запрос и читает события

@@ -66,9 +66,11 @@ Celery worker вызывает POST /steps по внутренней сети с
 
 ```powershell
 $env:AGENT_SPRING_PROFILES = 'live'
+$env:AGENT_LLM_PROVIDER = 'openai-compatible'
+$env:AGENT_LLM_RESPONSE_FORMAT_TYPE = 'json_schema'
 $env:AGENT_LLM_BASE_URL = 'https://llm.contour.local/v1'
 $env:AGENT_LLM_ALLOWED_HOSTS = 'llm.contour.local'
 $env:AGENT_LLM_MODEL = '<имя модели у провайдера>'
 ```
 
-Передайте `AGENT_SERVICE_TOKEN` и, при необходимости, `AGENT_LLM_API_KEY` через окружение. URL должен быть доступен из контейнера агента. Если провайдер поддерживает JSON mode, задайте `AGENT_LLM_RESPONSE_FORMAT_TYPE=json_object`. Начните со сквозного S1 на синтетических данных и проверьте S4 до черновика. Для данных банка используйте только согласованный контур.
+Передайте `AGENT_SERVICE_TOKEN` и, при необходимости, `AGENT_LLM_API_KEY` через окружение. URL должен быть доступен из контейнера агента. Используйте `json_schema`, если провайдер поддерживает ограничение схемой. Для провайдера с JSON mode доступен `json_object`. Для явных запросов на баланс, оплату или повтор часть шагов выполняется по данным банка в коде. Модель обрабатывает запросы и шаги, для которых требуются интерпретация или свободный ответ. Начните со сквозного S1 на синтетических данных и проверьте S4 до черновика. Для данных банка используйте только согласованный контур.

@@ -263,7 +263,7 @@ services:
       BANK_DB_URL: ${BANK_DB_URL:-postgresql://bank:bank_dev@app_postgres:5432/bank}
       BANK_OTP_CODE: ${BANK_OTP_CODE:-123456}
       BANK_OTP_TTL_SECONDS: ${BANK_OTP_TTL_SECONDS:-300}
-      BANK_SEED_PATH: /app/app/data/seed.json
+      BANK_SEED_PATH: ${BANK_SEED_PATH:-/app/app/data/seed.json}
       BANK_RATE_LIMIT: ${BANK_RATE_LIMIT:-100/minute}
       BANK_ALLOW_FAULT_INJECTION: ${BANK_ALLOW_FAULT_INJECTION:-true}
       BANK_ALLOW_SCENARIO_RESET: ${BANK_ALLOW_SCENARIO_RESET:-true}
@@ -383,6 +383,7 @@ services:
       dockerfile: Dockerfile
     environment:
       WHISPER_MODEL: ${WHISPER_MODEL:-small}
+      WHISPER_BEAM_SIZE: ${WHISPER_BEAM_SIZE:-1}
       WHISPER_DEVICE: ${WHISPER_DEVICE:-cpu}
       WHISPER_COMPUTE_TYPE: ${WHISPER_COMPUTE_TYPE:-int8}
       WHISPER_VAD_FILTER: ${WHISPER_VAD_FILTER:-true}
@@ -403,8 +404,8 @@ services:
   web:
     <<: *default-restart
     build:
-      context: ./services/web
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/web/Dockerfile
     environment:
       BBAGENT_KAFKA: kafka:9092
       BBAGENT_KAFKA_GROUP: bbagent-web
@@ -412,6 +413,7 @@ services:
       BBAGENT_BANK_URL: http://bank:8000
       BBAGENT_PROFILE_URL: http://profile_service:8000
       BBAGENT_VOICE_URL: ${BBAGENT_VOICE_URL:-http://voice:8000/transcribe}
+      BBAGENT_VOICE_TIMEOUT: ${BBAGENT_VOICE_TIMEOUT:-90}
       BBAGENT_KEYCLOAK_TOKEN_URL: http://keycloak:8080/realms/${KC_REALM:-bba-profile-service-realm}/protocol/openid-connect/token
       BBAGENT_KEYCLOAK_CLIENT_ID: ${KC_CLIENT_ID:-bba-profile-service-client}
       BBAGENT_KEYCLOAK_CLIENT_SECRET: ${KC_CLIENT_SECRET:-bbagent-client-secret-dev}
@@ -426,8 +428,6 @@ services:
       profile_service:
         condition: service_healthy
       bank:
-        condition: service_healthy
-      voice:
         condition: service_healthy
       coordinator:
         condition: service_started

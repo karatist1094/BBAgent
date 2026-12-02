@@ -43,7 +43,7 @@ $env:MX_KAFKA_BOOTSTRAP = '127.0.0.1:19092'
 uv run --locked --project services/bank python services/coordinator/mx_projection.py
 ```
 
-В терминале банка задайте тот же `MX_KAFKA_BOOTSTRAP` и запустите `uv run --locked python -m mx_demo`. Банк публикует сохранённые `BankResult` в `bank.events`. Координатор применяет возрастающую версию по платежу и публикует `RunUpdated` с подготовленным наблюдением `payment_status` в `ui.events`. Ключ Kafka — `run_id`. Пауза Kafka оставляет события в SQLite до возобновления доставки. Повтор доставки может дать повтор того же `event_id`.
+В терминале банка задайте тот же `MX_KAFKA_BOOTSTRAP` и запустите `uv run --locked python -m mx_demo`. Банк публикует сохранённые `BankResult` в `bank.events`. Координатор применяет возрастающую версию по платежу и публикует `RunUpdated` с подготовленным наблюдением `payment_status` в `ui.events`. Ключ Kafka — `run_id`. Пауза Kafka оставляет события в PostgreSQL до возобновления доставки. Повтор доставки может дать повтор того же `event_id`.
 
 Карточка демостенда подписывается на локальный SSE банковского API. В общем стеке BFF должен брать состояние из `ui.events`. Здесь используются синтетическая сессия и отдельный `/api/demo`. Для общего стека сохраняются JWT, API организаторов и доверенный вызов `/sign`. Публикация статуса асинхронна. Ответ на отдельную команду чтения сохраняет исходный `command_id`.
 

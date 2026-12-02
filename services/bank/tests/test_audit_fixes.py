@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
+from pathlib import Path
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -248,6 +250,63 @@ def test_russian_stemming_matches_arenda_in_kafka_and_http(bank_store: BankStore
         assert http_tx[0]["amount"] == "700.00"
     finally:
         store.close()
+
+
+def test_repeat_payment_is_bound_to_the_executed_archive_document(bank_store: BankStore) -> None:
+    proc = KafkaCommandProcessor(bank_store)
+    original_id = "20095252"
+    detail = proc.process_envelope(
+        _cmd("Transactions", {"filters": {"payment_id": original_id}})
+    )["payload"]["document"]
+    assert detail["document_id"] == original_id
+    assert detail["counterparty_id"] == "CP-002"
+    assert detail["amount"] == "700.00"
+
+    arguments = {
+        key: detail[key]
+        for key in ("account_id", "counterparty_id", "amount", "currency", "purpose")
+    }
+    arguments["source_document_id"] = original_id
+    tampered = proc.process_envelope(
+        _cmd("CreateDraft", {"arguments": {**arguments, "counterparty_id": "CP-DEMO-002"}})
+    )["payload"]
+    assert tampered["status"] == "REJECTED"
+    assert tampered["error_code"] == "SOURCE_DOCUMENT_MISMATCH"
+    assert "document_id" not in tampered
+
+    draft = proc.process_envelope(_cmd("CreateDraft", {"arguments": arguments}))["payload"]
+    assert draft["status"] == "AWAITING_CONFIRMATION"
+    assert draft["document_id"] != original_id
+    assert draft["amount"] == "700.00"
+    assert draft["purpose"] == detail["purpose"]
+    assert bank_store.get_document(CLIENT_ID, int(original_id))["status"]["id"] == 17041
+
+
+def test_transaction_data_source_can_change_without_changing_the_consumer(
+    bank_store: BankStore, bank_test_url: str, tmp_path: Path
+) -> None:
+    seed = json.loads(bank_store.seed_path.read_text(encoding="utf-8"))
+    replacement = next(row["document"] for row in seed["documents"] if row["document"]["id"] == 20095252)
+    amount = next(attr for attr in replacement["attributes"] if attr["enumName"] == "COMMON_COLUMNS_AMOUNT")
+    amount["value"] = "725.00"
+    fixture = tmp_path / "alternate-synthetic-seed.json"
+    fixture.write_text(json.dumps(seed, ensure_ascii=False), encoding="utf-8")
+
+    original = KafkaCommandProcessor(bank_store).process_envelope(
+        _cmd("Transactions", {"filters": {"payment_id": "20095252"}})
+    )["payload"]["document"]
+    alternate_store = BankStore(
+        bank_test_url, seed_path=fixture, schema_name=f"bank_test_{uuid4().hex}", drop_schema_on_close=True
+    )
+    try:
+        alternate = KafkaCommandProcessor(alternate_store).process_envelope(
+            _cmd("Transactions", {"filters": {"payment_id": "20095252"}})
+        )["payload"]["document"]
+    finally:
+        alternate_store.close()
+
+    assert original["amount"] == "700.00"
+    assert alternate == {**original, "amount": "725.00"}
 
 
 def test_forecast_multi_account_labeling_recurring_and_inflows(bank_store: BankStore) -> None:

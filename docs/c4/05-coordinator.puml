@@ -14,7 +14,7 @@ rectangle "Преобразование результатов · observations\n
 rectangle "Диспетчер шагов · runner / tasks\nПередаёт ожидающий step_id в Celery\n[Компонент]" as dispatch #D1EBFF
 }
 rectangle "Kafka\n[Соседний контейнер]" as kafka #E6E8EB
-database "SQLite · Coordinator\n[Хранилище]" as db #D9EFDF
+database "PostgreSQL · Coordinator\n[Хранилище]" as db #D9EFDF
 rectangle "RabbitMQ\n[Соседний контейнер]" as rabbit #E6E8EB
 
 runner --> kafka : Читает ui.commands и события сервисов\nпубликует сообщения из outbox

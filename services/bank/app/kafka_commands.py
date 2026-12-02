@@ -270,6 +270,7 @@ class KafkaCommandProcessor:
             "SELECT account_number, currency_code, balance FROM accounts WHERE client_id = %s ORDER BY account_number",
             (client_id,),
         ).fetchall()
+        preferred_accounts = self.store.preferred_debit_accounts(client_id)
         items: list[dict[str, Any]] = []
         for row in rows:
             ccy_code = str(row["currency_code"])
@@ -287,6 +288,7 @@ class KafkaCommandProcessor:
                     "balance": format_money(bal),
                     "available": format_money(avail),
                     "reserved": format_money(res),
+                    **({"preferred_for_debit": True} if row["account_number"] in preferred_accounts else {}),
                 }
             )
         return items
@@ -376,6 +378,35 @@ class KafkaCommandProcessor:
                 return cp["counterparty_id"]
         return None
 
+    def _document_details(
+        self, client_id: int, document: dict[str, Any], today_iso: str
+    ) -> dict[str, Any]:
+        attrs = json.loads(document["attributes"])
+        recipient_account = attrs.get("COMMON_COLUMNS_CONTRAGENT_ACCOUNT")
+        recipient_bic = attrs.get("COMMON_COLUMNS_CONTRAGENT_BANK_BIC")
+        recipient_name = attrs.get("COMMON_COLUMNS_CONTRAGENT")
+        parties = self.store.client_counterparties(client_id)
+        matches = [
+            cp["counterparty_id"]
+            for cp in parties
+            if recipient_account and recipient_bic and recipient_name
+            and cp["account"] == recipient_account
+            and cp["bic"] == recipient_bic
+            and cp["name"].casefold() == recipient_name.casefold()
+        ]
+        amount = attrs.get("COMMON_COLUMNS_AMOUNT")
+        return {
+            "document_id": str(document["id"]),
+            "account_id": attrs.get("COMMON_COLUMNS_CUSTOMER_ACCOUNT") or "",
+            "counterparty_id": matches[0] if len(matches) == 1 else "",
+            "counterparty_name": recipient_name or "",
+            "amount": format_money(amount) if amount not in (None, "") else "",
+            "currency": CURRENCY_ALPHA.get(str(attrs.get("COMMON_COLUMNS_CUSTOMER_CURRENCY_CODE")), ""),
+            "date": _iso_date(attrs.get("COMMON_COLUMNS_DOC_DATE"), today_iso),
+            "purpose": attrs.get("PAYMENT_PURPOSE") or "",
+            "status": json.loads(document["status"])["name"],
+        }
+
     def _handle_transactions(
         self,
         db: Connection[Any],
@@ -389,22 +420,7 @@ class KafkaCommandProcessor:
             doc_row = self._find_document_by_payment_or_id(db, client_id, str(payment_id))
             if doc_row is None:
                 raise BankError(404, "DOCUMENT_NOT_FOUND", f"Документ {payment_id} не найден")
-            attrs = json.loads(doc_row["attributes"])
-            ccy = CURRENCY_ALPHA.get(str(attrs.get("COMMON_COLUMNS_CUSTOMER_CURRENCY_CODE") or "933"), "BYN")
-            cp_name = attrs.get("COMMON_COLUMNS_CONTRAGENT")
-            cp_id = self._match_counterparty_id(client_id, cp_name)
-            doc_status = json.loads(doc_row["status"])
-            doc_payload = {
-                "document_id": str(doc_row["id"]),
-                "account_id": attrs.get("COMMON_COLUMNS_CUSTOMER_ACCOUNT") or "",
-                "counterparty_id": cp_id or "",
-                "counterparty_name": cp_name or "",
-                "amount": format_money(attrs.get("COMMON_COLUMNS_AMOUNT") or "0.00"),
-                "currency": ccy,
-                "date": _iso_date(attrs.get("COMMON_COLUMNS_DOC_DATE"), today_iso),
-                "purpose": attrs.get("PAYMENT_PURPOSE") or "",
-                "status": doc_status["name"],
-            }
+            doc_payload = self._document_details(client_id, doc_row, today_iso)
             return {
                 "command_id": command_id,
                 "operation": "Transactions",
@@ -916,6 +932,27 @@ class KafkaCommandProcessor:
         if not purpose or len(purpose) > 210:
             raise BankError(422, "INVALID_PURPOSE", "Назначение платежа должно быть от 1 до 210 символов")
 
+        source_document_id = arguments.get("source_document_id")
+        if source_document_id is not None:
+            source = self._find_document_by_payment_or_id(db, client_id, str(source_document_id))
+            if (
+                source is None
+                or source["doc_type"] != "PAYDOCBY"
+                or json.loads(source["status"])["id"] != STATUS_EXECUTED["id"]
+            ):
+                raise BankError(422, "INVALID_SOURCE_DOCUMENT", "Исходный исполненный документ не найден")
+            details = self._document_details(client_id, source, self.store.today(db))
+            expected = {
+                "document_id": str(source_document_id),
+                "account_id": account_id,
+                "counterparty_id": cp["counterparty_id"],
+                "amount": format_money(amount),
+                "currency": currency,
+                "purpose": purpose,
+            }
+            if any(details[field] != value for field, value in expected.items()):
+                raise BankError(422, "SOURCE_DOCUMENT_MISMATCH", "Реквизиты отличаются от исходного документа")
+
         available = Decimal(self.store._account_available(db, account_id))
         if available < amount:
             return {
@@ -1027,6 +1064,7 @@ class KafkaCommandProcessor:
                 "runId": run_id,
                 "paymentId": mx_row["payment_id"],
                 "minBalance": attrs.get("MIN_BALANCE"),
+                **({"sourceDocumentId": source_document_id} if source_document_id is not None else {}),
             },
         )
         response: dict[str, Any] = {

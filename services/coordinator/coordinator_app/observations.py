@@ -58,6 +58,8 @@ def bank_result_to_observation(payload: dict[str, Any], obs_id: str) -> dict[str
 
         obs["kind"] = "accounts"
         obs["accounts"] = clean.get("accounts", [])
+        if clean.get("as_of"):
+            obs["as_of"] = clean["as_of"]
         if "reason" in clean and clean["reason"]:
             obs["reason"] = clean["reason"]
         return obs
@@ -78,6 +80,7 @@ def bank_result_to_observation(payload: dict[str, Any], obs_id: str) -> dict[str
         obs["kind"] = "forecast"
         forecast_fields = (
             "account_id",
+            "account_scope_label",
             "currency",
             "balance_as_of",
             "horizon_days",

@@ -1,0 +1,51 @@
+@startuml
+skinparam linetype ortho
+skinparam shadowing false
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName SansSerif
+skinparam defaultFontColor #20384A
+skinparam ArrowColor #395A70
+skinparam nodesep 40
+skinparam ranksep 44
+title BBAgent  |  От сообщения в чате до статуса платежа
+hide footbox
+actor "Подписант" as user
+participant "Браузер\nReact" as ui
+participant "Web BFF\nFastAPI" as web
+participant "Координатор" as co
+participant "Worker\nCelery" as worker
+participant "Агент\nSpring Boot" as agent
+participant "Mock Bank" as bank
+== Подготовка черновика ==
+user -> ui : «Оплати счёт на 1 500 BYN»
+ui -> web : POST /chat
+web -> co : ChatSubmitted через Kafka
+loop Пока для черновика нужны данные или действие
+  co -> worker : step_id через RabbitMQ
+  worker -> agent : POST /steps с контекстом
+  agent --> worker : Решение, например bank_read или draft
+  worker -> co : Сохраняет решение в общем outbox
+  co -> co : Публикует и получает AgentDecision через Kafka
+  co -> bank : Чтение или CreateDraft через Kafka
+  bank --> co : BankResult через Kafka
+end
+co --> web : RunUpdated с карточкой через Kafka
+web --> ui : Черновик и его версия через SSE
+== Подпись человеком ==
+user -> ui : Проверяет сумму и получателя, запрашивает код
+ui -> web : Запрос подтверждения для версии черновика
+web -> bank : Запрос одноразового кода
+user -> ui : Вводит полученный код
+ui -> web : Подтверждение с кодом и версией
+web -> bank : POST /sign с OTP
+alt Получен ответ банка
+  bank --> web : Банковский статус документа
+  web --> ui : Показывает текущий статус
+else Ответ потерян или истёк тайм-аут
+  web -> co : PaymentStatusRequested через Kafka
+  co -> bank : Запрос статуса через Kafka
+  bank --> co : BankResult
+  co --> web : RunUpdated через Kafka
+  web --> ui : Уточнённый статус через SSE
+end
+@enduml

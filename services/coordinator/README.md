@@ -18,7 +18,7 @@
 
 Владеет состоянием запуска и последовательностью действий. Первый результат для коллег — примеры сообщений по каждому топику и таблица допустимых переходов.
 
-**Стек:** Python, Celery, RabbitMQ, Pydantic, aiokafka, SQLAlchemy, SQLite → PostgreSQL (схема coordinator), pytest. Для общей сборки участник 1 также готовит Compose с Kafka и RabbitMQ, адреса брокеров и проверку готовности.
+**Стек:** Python, Celery, RabbitMQ, Pydantic, aiokafka, SQLAlchemy, PostgreSQL (схема coordinator), pytest. Для общей сборки участник 1 также готовит Compose с Kafka и RabbitMQ, адреса брокеров и проверку готовности.
 
 ## Поток
 
