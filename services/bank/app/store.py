@@ -139,6 +139,13 @@ STATUS_REJECTED = {
     "iconName": "Error",
     "statusColor": "#E53E3E",
 }
+STATUS_CANCELLED = {
+    "id": 17043,
+    "name": "Отменён",
+    "businessDescription": None,
+    "iconName": "Error",
+    "statusColor": "#6B7280",
+}
 
 EDITABLE_ATTRIBUTES = {
     "PAYMENT_TYPE",
@@ -439,13 +446,17 @@ class BankStore:
             CREATE TABLE IF NOT EXISTS audit_events (
                 id BIGSERIAL PRIMARY KEY,
                 request_id TEXT NOT NULL,
+                run_id TEXT,
                 actor TEXT NOT NULL,
                 action TEXT NOT NULL,
                 client_id BIGINT,
                 document_id BIGINT,
+                rule_ids TEXT NOT NULL DEFAULT '[]',
                 timestamp TEXT NOT NULL,
                 details TEXT NOT NULL
             );
+            ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS run_id TEXT;
+            ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS rule_ids TEXT NOT NULL DEFAULT '[]';
             CREATE TABLE IF NOT EXISTS transactions (
                 id TEXT PRIMARY KEY,
                 document_id BIGINT NOT NULL UNIQUE,
@@ -874,7 +885,26 @@ class BankStore:
             if body.get("minBalance") not in (None, ""):
                 min_bal = non_negative_money(body["minBalance"], code="INVALID_MIN_BALANCE")
                 attrs["MIN_BALANCE"] = format_money(min_bal)
-            self._validate_draft_business_rules(db, client_id, attrs)
+            try:
+                self._validate_draft_business_rules(db, client_id, attrs)
+            except BankError as exc:
+                self._audit(
+                    db,
+                    request_id,
+                    "agent",
+                    "document.draft.rejected",
+                    client_id,
+                    None,
+                    {
+                        "source": "http",
+                        "code": exc.code,
+                        "rule_id": exc.rule_id,
+                        "reason": exc.message,
+                        "actorUserId": actor_user_id,
+                    },
+                    rule_ids=[exc.rule_id] if exc.rule_id else None,
+                )
+                raise
             created_row = db.execute(
                 """INSERT INTO documents
                 (client_id,doc_type,attributes,status,customer_creator_id,
@@ -963,7 +993,26 @@ class BankStore:
                     attrs[item["enumName"]] = None
                 else:
                     attrs[item["enumName"]] = value
-            self._validate_draft_business_rules(db, client_id, attrs, exclude_doc_id=document_id)
+            try:
+                self._validate_draft_business_rules(db, client_id, attrs, exclude_doc_id=document_id)
+            except BankError as exc:
+                self._audit(
+                    db,
+                    request_id,
+                    "agent",
+                    "document.draft.rejected",
+                    client_id,
+                    document_id,
+                    {
+                        "source": "http",
+                        "code": exc.code,
+                        "rule_id": exc.rule_id,
+                        "reason": exc.message,
+                        "actorUserId": actor_user_id,
+                    },
+                    rule_ids=[exc.rule_id] if exc.rule_id else None,
+                )
+                raise
             if body.get("isFavorite") is not None:
                 is_favorite = int(body["isFavorite"])
             else:
@@ -1149,6 +1198,13 @@ class BankStore:
                     422,
                     "INSUFFICIENT_FUNDS",
                     f"Недостаточно доступных средств: доступно {format_money(available)} {CURRENCY_ALPHA.get(account['currency_code'], 'BYN')}, требуется {format_money(amount)}",
+                    rule_id="POL-003",
+                    severity="BLOCK",
+                    details={
+                        "available_amount": format_money(available),
+                        "requested_amount": format_money(amount),
+                        "deficit_amount": format_money(amount - available),
+                    },
                 )
             min_balance_raw = attrs.get("MIN_BALANCE")
             if min_balance_raw not in (None, ""):
@@ -1167,6 +1223,14 @@ class BankStore:
                             f"после списания {format_money(amount)} {ccy_alpha} останется "
                             f"{format_money(remaining_after)} {ccy_alpha} (не хватает {format_money(shortfall)} {ccy_alpha})"
                         ),
+                        rule_id="POL-003",
+                        severity="BLOCK",
+                        details={
+                            "available_amount": format_money(available),
+                            "requested_amount": format_money(amount),
+                            "min_balance": format_money(min_balance),
+                            "deficit_amount": format_money(shortfall),
+                        },
                     )
             signatures = json.loads(row["signatures"])
             signer = int(body["signerId"])
@@ -1504,12 +1568,14 @@ class BankStore:
             {
                 "id": row["id"],
                 "requestId": row["request_id"],
+                "runId": row["run_id"],
                 "actor": row["actor"],
                 "action": row["action"],
                 "clientId": row["client_id"],
                 "documentId": row["document_id"],
+                "ruleIds": json.loads(row["rule_ids"] or "[]"),
                 "timestamp": row["timestamp"],
-                "details": json.loads(row["details"]),
+                "details": mask_pii(json.loads(row["details"])),
             }
             for row in rows
         ]
@@ -1598,6 +1664,27 @@ class BankStore:
                     "AMOUNT_LIMIT_EXCEEDED",
                     f"Сумма платежа превышает допустимый лимит {format_money(max_amount)}",
                 )
+            account_number = str(attrs.get("COMMON_COLUMNS_CUSTOMER_ACCOUNT") or "")
+            if account_number:
+                available = Decimal(self._account_available(db, account_number))
+                min_balance = Decimal(str(attrs.get("MIN_BALANCE") or "0"))
+                remaining = available - amount
+                if remaining < min_balance:
+                    deficit = (min_balance - remaining).quantize(Decimal("0.01"))
+                    raise BankError(
+                        422,
+                        "INSUFFICIENT_FUNDS",
+                        f"Недостаточно доступных средств: доступно {format_money(available)}, "
+                        f"требуется {format_money(amount)}, дефицит {format_money(deficit)}",
+                        rule_id="POL-003",
+                        severity="BLOCK",
+                        details={
+                            "available_amount": format_money(available),
+                            "requested_amount": format_money(amount),
+                            "deficit_amount": format_money(deficit),
+                            "min_balance": format_money(min_balance),
+                        },
+                    )
         account_num = attrs.get("COMMON_COLUMNS_CUSTOMER_ACCOUNT")
         cp_acct = attrs.get("COMMON_COLUMNS_CONTRAGENT_ACCOUNT")
         purpose = str(attrs.get("PAYMENT_PURPOSE") or "").strip()
@@ -1742,16 +1829,21 @@ class BankStore:
         client_id: int | None,
         document_id: int | None,
         details: dict[str, Any],
+        *,
+        run_id: str | None = None,
+        rule_ids: list[str] | None = None,
     ) -> None:
         db.execute(
-            """INSERT INTO audit_events(request_id,actor,action,client_id,document_id,timestamp,details)
-            VALUES(%s,%s,%s,%s,%s,%s,%s)""",
+            """INSERT INTO audit_events(request_id,run_id,actor,action,client_id,document_id,rule_ids,timestamp,details)
+            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
             (
                 request_id,
+                run_id,
                 actor,
                 action,
                 client_id,
                 document_id,
+                _json(list(rule_ids or [])),
                 datetime.now(UTC).isoformat(),
                 _json(details),
             ),
@@ -1992,7 +2084,7 @@ class BankStore:
                     f"Документ id={document_id} нельзя отменить в статусе «{current['name']}»",
                 )
             cancelled_status = {
-                **STATUS_REJECTED,
+                **STATUS_CANCELLED,
                 "businessDescription": "Черновик отменен пользователем",
             }
             db.execute(

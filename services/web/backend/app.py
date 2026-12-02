@@ -303,7 +303,7 @@ def normalize_run_updated(current: dict, data: dict, event_time: str | None = No
             payment["document_id"] = str(doc_id_raw)
         if card.get("min_balance") is not None:
             payment["min_balance"] = str(card["min_balance"])
-        for field in ("recipient_account", "recipient_account_check", "created_at"):
+        for field in ("recipient_account", "recipient_account_check", "created_at", "policy_checks"):
             if field in card:
                 payment[field] = card[field]
     elif isinstance(data.get("payment"), dict):
@@ -405,7 +405,7 @@ def normalize_run_updated(current: dict, data: dict, event_time: str | None = No
     if merged_bank_result:
         updated["bank_result"] = merged_bank_result
 
-    for field in ("sources", "trace", "forecast"):
+    for field in ("sources", "trace", "forecast", "plan", "audit"):
         value = data.get(field) if field in data else current.get(field)
         if value is not None:
             updated[field] = value
@@ -742,6 +742,7 @@ async def open_session(request: Request, response: Response):
 class Chat(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     continuation_id: str | None = None
+    choice_id: str | None = None
 
 
 @app.post("/chat", status_code=202)
@@ -779,6 +780,7 @@ async def chat(body: Chat, request: Request, idempotency_key: str = Header(min_l
             owner_id=f"client:{row['client']}:{owner_id}",
             message=body.message,
             **({"continuation_id": body.continuation_id} if previous is not None else {}),
+            **({"choice_id": body.choice_id} if body.choice_id else {}),
         ))
     return {"run_id": run_id}
 
@@ -887,7 +889,7 @@ async def _voice_events(content: bytes, content_type: str, req_id: str):
             async for line in response.aiter_lines():
                 event = json.loads(line)
                 if not isinstance(event, dict):
-                    raise ValueError("Invalid voice event")
+                    raise ValueError("Invalid voice event")  # noqa: TRY004
                 kind = event.get("type")
                 if kind == "status" and event.get("stage") in ("decoding", "recognizing"):
                     yield json.dumps({"type": kind, "stage": event["stage"]}) + "\n"
@@ -1196,7 +1198,7 @@ async def challenge(
                 data = data | {"status": "waiting_confirmation", "answer": DEFAULT_ANSWERS["waiting_confirmation"]}
                 replace(row, data)
     eligible(data, payment, body.version)
-    token, expires = secrets.token_urlsafe(32), time.time() + 180
+    token, expires = secrets.token_urlsafe(32), time.time() + 300
     if BROKERS:
         signer_id = _parse_int_id(actor["actor"], "В профиле отсутствует идентификатор подписанта.")
         _parse_int_id(actor["client"], "В профиле отсутствует идентификатор клиента.")

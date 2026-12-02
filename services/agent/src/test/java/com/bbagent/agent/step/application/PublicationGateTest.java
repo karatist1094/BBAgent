@@ -73,6 +73,41 @@ class PublicationGateTest {
         assertThat(calls.get()).isOne();
     }
 
+    @Test
+    void groundedFallbackKeepsCodeCalculatedTotalsAndDraftFacts() {
+        StepRequest transactions = StepRequest.builder().stepId("fallback-s2")
+                .message("Покажи поступления от Агро-Плюс за ноябрь")
+                .allowedActions(List.of("answer"))
+                .observations(List.of(Observation.builder().id("tx1").kind("transactions")
+                        .transactions(List.of(
+                                Map.of("document_id", "d1", "counterparty_name", "Агро-Плюс",
+                                        "date", "2026-11-10", "amount", "1200.50", "currency", "BYN",
+                                        "direction", "credit", "purpose", "Оплата"),
+                                Map.of("document_id", "d2", "counterparty_name", "Агро-Плюс",
+                                        "date", "2026-11-20", "amount", "300.25", "currency", "BYN",
+                                        "direction", "credit", "purpose", "Доплата")))
+                        .build()))
+                .build();
+        AnswerArguments transactionAnswer = (AnswerArguments) new PublicationGate(
+                mapper, null, PublicationGate.Mode.OFF).fallback(transactions).getArguments();
+        assertThat(transactionAnswer.getText()).contains("1500.75 BYN");
+        assertThat(transactionAnswer.getSources()).contains("tx1");
+
+        StepRequest draft = StepRequest.builder().stepId("fallback-s4")
+                .message("Оплати счёт ООО Ромашка на 1500 BYN за услуги")
+                .allowedActions(List.of("answer"))
+                .observations(List.of(Observation.builder().id("draft1").kind("draft_result")
+                        .draft(Map.of("draft_id", "p1", "recipient", "ООО Ромашка",
+                                "amount", "1500.00", "currency", "BYN", "purpose", "Услуги",
+                                "status", "AWAITING_CONFIRMATION"))
+                        .build()))
+                .build();
+        AnswerArguments draftAnswer = (AnswerArguments) new PublicationGate(
+                mapper, null, PublicationGate.Mode.OFF).fallback(draft).getArguments();
+        assertThat(draftAnswer.getText()).contains("ООО Ромашка").contains("1500.00 BYN");
+        assertThat(draftAnswer.getNextStep()).contains("карточке");
+    }
+
     private String answer(PublicationGate gate, String text) {
         StepResponse candidate = StepResponse.builder().stepId(request.getStepId()).action(ActionType.ANSWER)
                 .arguments(AnswerArguments.builder().text(text).sources(List.of(RULE)).build()).evidence(List.of("rules1"))

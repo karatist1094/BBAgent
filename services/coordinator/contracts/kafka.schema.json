@@ -97,6 +97,10 @@
                     "continuation_id": {
                       "type": "string",
                       "pattern": "\\S"
+                    },
+                    "choice_id": {
+                      "type": "string",
+                      "pattern": "\\S"
                     }
                   },
                   "required": [
@@ -276,6 +280,13 @@
             "string",
             "integer"
           ]
+        },
+        "policy_checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
         }
       },
       "required": [
@@ -412,6 +423,13 @@
                           "items": {
                             "type": "string"
                           }
+                        },
+                        "components": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": true
+                          }
                         }
                       },
                       "required": [
@@ -442,6 +460,43 @@
                           "operation",
                           "outcome"
                         ],
+                        "additionalProperties": true
+                      }
+                    },
+                    "plan": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string",
+                            "pattern": "\\S"
+                          },
+                          "status": {
+                            "enum": ["pending", "in_progress", "completed", "failed"]
+                          }
+                        },
+                        "required": ["id", "label", "status"],
+                        "additionalProperties": false
+                      }
+                    },
+                    "audit": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "at": {"type": "string"},
+                          "actor": {"type": "string"},
+                          "action": {"type": "string"},
+                          "rule_ids": {
+                            "type": "array",
+                            "items": {"type": "string"}
+                          }
+                        },
+                        "required": ["actor", "action"],
                         "additionalProperties": true
                       }
                     },

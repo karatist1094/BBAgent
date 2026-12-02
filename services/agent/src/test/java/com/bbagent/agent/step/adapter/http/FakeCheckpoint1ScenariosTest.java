@@ -744,6 +744,105 @@ class FakeCheckpoint1ScenariosTest {
     }
 
     @Test
+    void explainsStatementAndAmbiguityFromStoredObservations() throws Exception {
+        ObjectNode statement = mapper.readTree("""
+                {
+                  "schema_version": 1, "run_id": "run_why_tx", "step_id": "why_tx", "trace_id": "tr_why_tx",
+                  "message": "Почему ты так решил?",
+                  "history": [
+                    {"role":"user","content":"Покажи поступления от Агро-Плюс за ноябрь 2026"},
+                    {"role":"step","content":"Шаг 1: bank_read","step_id":"tx_step","action":"bank_read"},
+                    {"role":"user","content":"Почему ты так решил?"}
+                  ],
+                  "observations": [
+                    {"id":"obs_tx_why","kind":"transactions","command_id":"cmd-tx_step",
+                     "transactions":[{"document_id":"d1","counterparty_name":"Агро-Плюс","date":"2026-11-10",
+                                      "amount":"1200.50","currency":"BYN","direction":"credit","purpose":"Оплата"}]}
+                  ],
+                  "allowed_actions": ["answer"]
+                }
+                """).asObject();
+        mvc.perform(step(statement.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("answer"))
+                .andExpect(jsonPath("$.arguments.text", containsString("1200.50 BYN")))
+                .andExpect(jsonPath("$.arguments.sources[0]").value("obs_tx_why"));
+
+        ObjectNode ambiguity = mapper.readTree("""
+                {
+                  "schema_version": 1, "run_id": "run_why_cp", "step_id": "why_cp", "trace_id": "tr_why_cp",
+                  "message": "Почему ты так решил?",
+                  "history": [
+                    {"role":"user","content":"Заплати Агро 3000"},
+                    {"role":"assistant","content":"Кого выбрать?"},
+                    {"role":"user","content":"Почему ты так решил?"}
+                  ],
+                  "observations": [
+                    {"id":"obs_cp_why","kind":"counterparty_candidates",
+                     "candidates":[{"id":"c1","name":"Агро-Плюс"},{"id":"c2","name":"Агро Сервис"}]}
+                  ],
+                  "allowed_actions": ["answer"]
+                }
+                """).asObject();
+        mvc.perform(step(ambiguity.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("answer"))
+                .andExpect(jsonPath("$.arguments.text", containsString("несколько")))
+                .andExpect(jsonPath("$.arguments.sources[0]").value("obs_cp_why"));
+    }
+
+    @Test
+    void continuesSpokenRublePaymentFromClarificationAndPreparesDraft() throws Exception {
+        mvc.perform(step(minimalRequest("spoken_rub_1", "переведи 1300 рублей оо ромашка",
+                        "bank_read", "draft", "clarify", "answer")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("bank_read"))
+                .andExpect(jsonPath("$.arguments.operation").value("find_counterparty"));
+
+        ObjectNode purpose = mapper.readTree("""
+                {
+                  "schema_version": 1, "run_id": "run_spoken", "step_id": "spoken_rub_2",
+                  "trace_id": "tr_spoken", "message": "За услуги",
+                  "history": [
+                    {"role":"user","content":"переведи 1300 рублей оо ромашка"},
+                    {"role":"step","content":"Шаг 1: bank_read","step_id":"spoken_prev","action":"bank_read",
+                     "arguments":{"operation":"find_counterparty","filters":{"query":"ООО ромашка"}}},
+                    {"role":"assistant","content":"Укажите назначение платежа."},
+                    {"role":"user","content":"BYN"},
+                    {"role":"assistant","content":"Укажите назначение платежа."},
+                    {"role":"user","content":"За услуги"}
+                  ],
+                  "observations": [
+                    {"id":"obs_cp","kind":"counterparty_candidates","command_id":"cmd-spoken_prev",
+                     "candidates":[{"id":"CP-DEMO-001","name":"ООО Ромашка"}]}
+                  ],
+                  "allowed_actions": ["bank_read","draft","clarify","answer"]
+                }
+                """).asObject();
+        mvc.perform(step(purpose.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("bank_read"))
+                .andExpect(jsonPath("$.arguments.operation").value("get_balance"));
+
+        purpose.put("step_id", "spoken_rub_3");
+        var history = purpose.withArray("history");
+        history.insert(history.size() - 1, mapper.readTree("""
+                {"role":"step","content":"Шаг 2: bank_read","step_id":"spoken_rub_2","action":"bank_read",
+                 "arguments":{"operation":"get_balance","filters":{"currency":"BYN"}}}
+                """));
+        purpose.putArray("allowed_actions").add("bank_read").add("draft").add("clarify").add("answer");
+        purpose.withArray("observations").add(mapper.readTree("""
+                {"id":"obs_bal","kind":"balance","command_id":"cmd-spoken_rub_2",
+                 "balance":{"account_id":"acc_byn_01","currency":"BYN","available":"5000.00","as_of":"2026-12-02"}}
+                """));
+        mvc.perform(step(purpose.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("draft"))
+                .andExpect(jsonPath("$.arguments.amount").value("1300.00"))
+                .andExpect(jsonPath("$.arguments.purpose").value("За услуги"));
+    }
+
+    @Test
     void routesTextualCancelToCancelDraftOrSafeGuidance() throws Exception {
         ObjectNode cancelReq = mapper.readTree("""
                 {

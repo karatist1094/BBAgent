@@ -44,8 +44,13 @@ def embed_text(text: str, *, query: bool = False) -> list[float] | None:
         with build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=8) as response:
             data = json.loads(response.read(131073))
         vector = data["data"][0]["embedding"]
-        if (data.get("model") != MODEL or len(vector) != DIMENSIONS
-                or not all(type(value) in (float, int) and math.isfinite(value) for value in vector)):
+        if (
+            data.get("model") != MODEL
+            or len(vector) != DIMENSIONS
+            or not all(
+                type(value) in (float, int) and math.isfinite(value) for value in vector
+            )
+        ):
             raise ValueError("Invalid OpenRouter embedding")
         norm = math.hypot(*vector)
         if not math.isfinite(norm) or norm == 0:

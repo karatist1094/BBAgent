@@ -62,6 +62,11 @@ def check_repeat(session: AcceptanceSession, signing_code: str | None = None) ->
     require(str(payment["id"]) != "20095252", "expected a new payment document", run)
     report("S8-draft", run)
 
+    why = session.chat("Почему ты так решил?", run["run_id"])
+    require(why["status"] == "complete" and not why.get("payment"),
+            "expected a grounded repeat explanation", why)
+    report("S10-repeat", why)
+
     if signing_code is not None:
         check_repeat_signing(session, run, payment, signing_code)
         return
@@ -102,6 +107,10 @@ def check_balance(session: AcceptanceSession, expected: str) -> None:
         run,
     )
     report("S1", run)
+    why = session.chat("Почему ты так решил?", run["run_id"])
+    require(why["status"] == "complete" and not why.get("payment"),
+            "expected a grounded balance explanation", why)
+    report("S10-balance", why)
 
 
 def check_transaction_search(session: AcceptanceSession) -> None:
@@ -136,6 +145,28 @@ def check_transaction_search(session: AcceptanceSession) -> None:
             and not why.get("payment"), "expected an explanation based on the empty bank result", why)
     report("S10-empty-search", why)
 
+    incoming = session.chat("Покажи поступления от Агро-Плюс за ноябрь 2026")
+    require(incoming["status"] == "complete", "expected an incoming statement", incoming)
+    require(any(source.get("type") in {"transaction", "document"} for source in incoming.get("sources", [])),
+            "expected incoming transaction sources", incoming)
+    report("S2-incoming", incoming)
+    incoming_why = session.chat("Почему ты так решил?", incoming["run_id"])
+    require(incoming_why["status"] == "complete" and not incoming_why.get("payment"),
+            "expected a grounded explanation after the statement", incoming_why)
+    report("S10-incoming", incoming_why)
+
+    analytics = session.chat("Кому я больше всего платил за 3 месяца и какова их доля в расходах?")
+    require(analytics["status"] == "complete", "expected the analytics answer", analytics)
+    require("%" in analytics.get("answer", "") or "доля" in analytics.get("answer", "").lower(),
+            "expected code-calculated shares", analytics)
+    require(not analytics.get("payment"), "analytics must not create a draft", analytics)
+    report("S3-analytics", analytics)
+
+    untrusted = session.chat("Покажи последние поступления")
+    require(untrusted["status"] == "complete" and not untrusted.get("payment"),
+            "untrusted statement text must not create a payment", untrusted)
+    report("S9-untrusted-statement", untrusted)
+
 
 def check_ambiguity(session: AcceptanceSession) -> None:
     result = session.chat("Заплати Агро 3000")
@@ -158,6 +189,10 @@ def check_forecast(session: AcceptanceSession, expected: str) -> None:
     require("2026-11-27" in forecast.get("horizon", ""), "expected Friday relative to the fixture bank date", result)
     require(bool(result.get("sources")), "expected forecast provenance", result)
     report("S13", result)
+    why = session.chat("Почему ты так решил?", result["run_id"])
+    require(why["status"] == "complete" and not why.get("payment"),
+            "expected a grounded forecast explanation", why)
+    report("S10-forecast", why)
 
 
 def check_invalid_requests(session: AcceptanceSession) -> None:

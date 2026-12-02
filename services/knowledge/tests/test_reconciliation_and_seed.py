@@ -137,7 +137,9 @@ def test_postgres_migrations_idempotent_seed_and_search(
             assert semantic.rules and semantic.rules[0].rule_id == "POL-003"
             pol_rule.embedding_model = "other-embedding-revision"
             session.commit()
-            fallback = search_rules(session, SearchRulesRequest(query="Почему не хватило денег на оплату?"))
+            fallback = search_rules(
+                session, SearchRulesRequest(query="Почему не хватило денег на оплату?")
+            )
             assert fallback.rules and fallback.rules[0].rule_id == "POL-003"
 
     test_engine.dispose()

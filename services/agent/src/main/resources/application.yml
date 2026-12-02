@@ -7,8 +7,9 @@ server:
 
 agent:
   llm:
-    provider: openrouter
-    base-url: https://openrouter.ai/api/v1
+    provider: ${AGENT_LLM_PROVIDER:openrouter}
+    base-url: ${AGENT_LLM_BASE_URL:https://openrouter.ai/api/v1}
+    chat-completions-path: ${AGENT_LLM_CHAT_PATH:/chat/completions}
     model: ${OPENROUTER_CHAT_MODEL:qwen/qwen3.5-9b}
     api-key: ${OPENROUTER_API_KEY:}
     response-format-type: ${AGENT_LLM_RESPONSE_FORMAT_TYPE:json_schema}
@@ -18,7 +19,7 @@ agent:
     max-tokens: ${AGENT_LLM_MAX_TOKENS:1024}
     http-referer: ${AGENT_LLM_HTTP_REFERER:}
     x-title: ${AGENT_LLM_X_TITLE:}
-    allowed-hosts: openrouter.ai:443
+    allowed-hosts: ${AGENT_LLM_ALLOWED_HOSTS:openrouter.ai:443}
   security:
     service-token: ${AGENT_SERVICE_TOKEN:}
   publication:

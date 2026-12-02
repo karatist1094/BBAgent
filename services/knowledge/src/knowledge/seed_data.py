@@ -8,7 +8,6 @@ from pathlib import Path
 
 from sqlalchemy import delete
 
-from knowledge.config import settings
 from knowledge.db import SessionLocal
 from knowledge.embeddings import MODEL_ID, embed_text, embedding_enabled
 from knowledge.models import (
@@ -160,7 +159,12 @@ def seed_rules(session, with_embeddings: bool) -> int:
         existing = session.get(Rule, (row["rule_id"], row["version"]))
         vector = existing.embedding if existing and existing.text_hash == digest else None
         model_name = existing.embedding_model if vector is not None else None
-        if with_embeddings and row["approved"] and row["status"] == "active" and model_name != MODEL_ID:
+        if (
+            with_embeddings
+            and row["approved"]
+            and row["status"] == "active"
+            and model_name != MODEL_ID
+        ):
             vector = embed_text(search_text)
             model_name = MODEL_ID if vector else None
         session.merge(

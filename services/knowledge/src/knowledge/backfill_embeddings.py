@@ -14,8 +14,14 @@ def backfill() -> dict:
         with SessionLocal() as session:
             rows = session.execute(
                 select(Rule.rule_id, Rule.version, Rule.text_hash, Rule.search_text)
-                .where(Rule.approved.is_(True), Rule.status == "active",
-                       or_(Rule.embedding_model.is_distinct_from(MODEL_ID), Rule.embedding.is_(None)))
+                .where(
+                    Rule.approved.is_(True),
+                    Rule.status == "active",
+                    or_(
+                        Rule.embedding_model.is_distinct_from(MODEL_ID),
+                        Rule.embedding.is_(None),
+                    ),
+                )
                 .order_by(Rule.rule_id, Rule.version)
                 .limit(25)
             ).all()
@@ -27,9 +33,16 @@ def backfill() -> dict:
                 raise ValueError("OpenRouter embedding unavailable")
             with SessionLocal.begin() as session:
                 result = session.execute(
-                    update(Rule).where(Rule.rule_id == rule_id, Rule.version == version,
-                                       Rule.text_hash == digest, Rule.approved.is_(True), Rule.status == "active",
-                                       Rule.embedding_model.is_distinct_from(MODEL_ID) | Rule.embedding.is_(None))
+                    update(Rule)
+                    .where(
+                        Rule.rule_id == rule_id,
+                        Rule.version == version,
+                        Rule.text_hash == digest,
+                        Rule.approved.is_(True),
+                        Rule.status == "active",
+                        Rule.embedding_model.is_distinct_from(MODEL_ID)
+                        | Rule.embedding.is_(None),
+                    )
                     .values(embedding=vector, embedding_model=MODEL_ID, updated_at=func.now())
                 )
                 written += result.rowcount

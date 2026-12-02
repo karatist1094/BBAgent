@@ -61,7 +61,10 @@ def _rule_base():
 
 
 def vector_ready(session: Session) -> bool:
-    if not session.scalar(text("SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector')")):
+    has_vector = session.scalar(
+        text("SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector')")
+    )
+    if not has_vector:
         return False
     valid = case(
         (func.jsonb_typeof(Rule.embedding) == "array",
@@ -150,7 +153,9 @@ def _lexical(session: Session, query: str) -> list[tuple[Rule, float]]:
     query_terms = Counter(tokens(query))
     if not query_terms:
         return []
-    candidates = session.scalars(_rule_base().order_by(Rule.rule_id, Rule.version_seq.desc()).limit(1000)).all()
+    candidates = session.scalars(
+        _rule_base().order_by(Rule.rule_id, Rule.version_seq.desc()).limit(1000)
+    ).all()
     scored_rules: list[tuple[Rule, float]] = []
     total_query_terms = sum(query_terms.values())
     for rule in candidates:
@@ -163,11 +168,15 @@ def _lexical(session: Session, query: str) -> list[tuple[Rule, float]]:
     return scored_rules[:10]
 
 
-def _hybrid(lexical: list[tuple[Rule, float]], semantic: list[tuple[Rule, float]]) -> list[tuple[Rule, float]]:
+def _hybrid(
+    lexical: list[tuple[Rule, float]], semantic: list[tuple[Rule, float]]
+) -> list[tuple[Rule, float]]:
     scores: dict[tuple[str, str], tuple[Rule, float]] = {}
     for ranking in (lexical, semantic):
         for rank, (rule, _) in enumerate(ranking, start=1):
             key = (rule.rule_id, rule.version)
             weight = 1 / (10 + rank)
             scores[key] = (rule, scores.get(key, (rule, 0.0))[1] + weight)
-    return sorted(scores.values(), key=lambda pair: (-pair[1], pair[0].rule_id, -pair[0].version_seq))
+    return sorted(
+        scores.values(), key=lambda pair: (-pair[1], pair[0].rule_id, -pair[0].version_seq)
+    )

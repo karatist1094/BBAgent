@@ -9,6 +9,7 @@ type Payment = {
   document_id?: string; min_balance?: string;
   recipient_account?: string; created_at?: string;
   recipient_account_check?: { status: 'NO_HISTORY' | 'UNCHANGED' | 'CHANGED'; previous_account?: string; source_document_id?: string };
+  policy_checks?: { rule_id?: string; severity?: string; reason?: string; status?: string }[];
 };
 type MxReceipt = { id?: string; type?: string; message_type?: string; status?: string; at?: string; reason?: string; stage?: string; receipt_id?: string };
 type ReconciliationEntry = { status: string; at?: string; note?: string };
@@ -27,12 +28,24 @@ type SourceItem = {
   version?: string; source_ref?: string;
 };
 type ChoiceItem = { id?: string; label: string; message?: string };
-type TraceStep = { step_id?: string; operation: string; outcome: string; status?: string; at?: string; actor_id?: string };
+type TraceStep = {
+  step_id?: string; operation: string; outcome: string; status?: string; at?: string; actor_id?: string;
+  purpose?: string; arguments?: Record<string, unknown>; duration_ms?: number; actor?: string;
+  rule_ids?: string[]; evidence?: string[];
+};
+type PlanStep = { id: string; label: string; status: 'pending' | 'in_progress' | 'completed' | 'failed' };
+type AuditEntry = {
+  at?: string; actor?: string; action: string; rule_ids?: string[]; duration_ms?: number;
+  details?: Record<string, unknown>;
+};
+type ForecastComponent = {
+  label?: string; name?: string; amount?: string; currency?: string; type?: string; source?: string;
+};
 type Forecast = {
   currency: string; balance: string; incoming: string; outgoing: string; expected: string;
   horizon: string; balance_date?: string; target_date?: string;
   assumptions: string[]; gaps: string[]; sources?: string[];
-  shortfall_amount?: string;
+  shortfall_amount?: string; components?: ForecastComponent[];
 };
 type Run = {
   run_id: string; version: number; trace_id: string; message?: string; status: string; answer: string;
@@ -43,6 +56,8 @@ type Run = {
   sources?: SourceItem[];
   choices?: ChoiceItem[];
   trace?: TraceStep[];
+  plan?: PlanStep[];
+  audit?: AuditEntry[];
   forecast?: Forecast;
   activity?: 'assistant' | 'bank' | 'rules' | 'draft';
   stages?: { code: string; at?: string }[];
@@ -81,6 +96,23 @@ function money(amount: string, currency = 'BYN') {
   return sign + BigInt(units).toLocaleString('ru-BY') + ',' + fraction.padEnd(2, '0') + '\u00a0' + currency;
 }
 
+function maskAccount(value?: string) {
+  if (!value) return value;
+  const digits = value.replace(/\s/g, '');
+  if (/^\d{9,}$/.test(digits)) return `${digits.slice(0, 4)}****${digits.slice(-4)}`;
+  if (/^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/i.test(digits)) return `${digits.slice(0, 4)}****${digits.slice(-4)}`;
+  return value;
+}
+
+function compactArguments(value: Record<string, unknown>) {
+  const parts = Object.entries(value).slice(0, 6).map(([key, item]) => {
+    const raw = typeof item === 'string' ? item : JSON.stringify(item);
+    const text = key.toLowerCase().includes('account') ? (maskAccount(raw) ?? raw) : raw;
+    return `${key}=${text.length > 80 ? text.slice(0, 80) + '…' : text}`;
+  });
+  return parts.join(', ');
+}
+
 function BalanceSummary({ bank }: { bank: BankResult }) {
   const balances = (bank.accounts?.length ? bank.accounts : [bank]).filter(account => account.available != null || account.balance != null);
   if (!balances.length) return null;
@@ -104,6 +136,12 @@ const runLabels: Record<string, string> = {
   complete: 'Завершён', answered: 'Завершён', cancelled: 'Отменён', failed: 'Не выполнен',
 };
 const stageLabels: Record<string, string> = { ...runLabels, ...activityLabels };
+const planStatusLabels: Record<PlanStep['status'], string> = {
+  pending: 'ожидает', in_progress: 'выполняется', completed: 'готово', failed: 'ошибка',
+};
+const auditActorLabels: Record<string, string> = {
+  user: 'Пользователь', agent: 'Агент', bank: 'Банк', knowledge: 'Справочник', coordinator: 'Координатор',
+};
 const voiceStages = {
   uploading: 'Отправляем запись…', uploaded: 'Запись получена…',
   decoding: 'Подготавливаем звук…', recognizing: 'Распознаём речь…',
@@ -286,8 +324,8 @@ function PaymentCard({ run, payment, session, refresh }: { run: Run; payment: Pa
   const base = '/payments/' + encodeURIComponent(payment.id);
   const fields: [string, string][] = [
     ['Получатель', payment.recipient],
-    ...(payment.recipient_account ? [['Счёт получателя', payment.recipient_account] as [string, string]] : []),
-    ['Счёт списания', payment.account],
+    ...(payment.recipient_account ? [['Счёт получателя', maskAccount(payment.recipient_account) ?? ''] as [string, string]] : []),
+    ['Счёт списания', maskAccount(payment.account) ?? payment.account],
     ['Назначение', payment.purpose],
     ['Сумма', money(payment.amount, payment.currency)],
     ['Комиссия', money(payment.fee, payment.currency)],
@@ -303,6 +341,9 @@ function PaymentCard({ run, payment, session, refresh }: { run: Run; payment: Pa
   const mxReceipts = run.bank_result?.receipts ?? run.bank_result?.mx_events ?? [];
   const reconHistory = run.bank_result?.reconciliation_history ?? [];
   const accountCheck = payment.recipient_account_check;
+  const largeAmount = Number(payment.amount) >= 5000;
+  const policyWarnings = (payment.policy_checks ?? []).filter(check =>
+    check.reason && check.status !== 'PASS' && check.severity !== 'INFO');
   const signature = run.trace?.slice().reverse().find(step => step.operation === 'POST /sign');
   const signatureRejection = run.trace?.slice().reverse().find(step => step.operation === 'POST /sign rejected');
 
@@ -330,6 +371,15 @@ function PaymentCard({ run, payment, session, refresh }: { run: Run; payment: Pa
     {accountCheck?.status === 'CHANGED' && <p className="recipient-warning">
       Счёт получателя отличается от предыдущего. Подтвердите новые реквизиты у контрагента по известному вам номеру телефона.
     </p>}
+    {accountCheck?.status === 'NO_HISTORY' && <p className="recipient-warning">
+      Новый получатель: в истории клиента ещё нет исполненных платежей этому контрагенту. Проверьте реквизиты перед подписью.
+    </p>}
+    {largeAmount && <p className="recipient-warning">
+      Крупная сумма: проверьте назначение и получателя перед подтверждением.
+    </p>}
+    {policyWarnings.map((check, index) => <p className="recipient-warning" key={check.rule_id ?? index}>
+      {check.rule_id ? `${check.rule_id}: ` : ''}{check.reason}
+    </p>)}
     <details className="mx-details">
       <summary>Объяснить платёж</summary>
       {payment.created_at && <p>Черновик создан {formatTimestamp(payment.created_at)}.</p>}
@@ -401,7 +451,7 @@ function PaymentCard({ run, payment, session, refresh }: { run: Run; payment: Pa
         });
       }}>
         <label>SMS-код<input autoFocus required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={code} aria-describedby={challenge.demo_code ? 'otp-help-' + payment.id : undefined} onChange={event => setCode(event.target.value)} /></label>
-        {challenge.demo_code && <p className="hint" id={'otp-help-' + payment.id}>Тестовый код: {challenge.demo_code}. Действует 3 минуты.</p>}
+        {challenge.demo_code && <p className="hint" id={'otp-help-' + payment.id}>Тестовый код: {challenge.demo_code}. Действует 5 минут.</p>}
         <div className="actions"><button disabled={busy}>Подписать и отправить</button><button className="plain" type="button" disabled={busy} onClick={() => {
           closeChallenge();
           requestAnimationFrame(() => challengeButton.current?.focus());
@@ -711,7 +761,7 @@ function App() {
     }
   }
 
-  async function send(message: string, parent?: string) {
+  async function send(message: string, parent?: string, choiceId?: string) {
     if (!session || busy || recording || requestingMicrophone || transcribing || recognizingDocument || !message.trim()) return;
     const independentRequest = prompts.some(prompt => prompt.message === message) ||
       /^(?:сколько денег|(?:проверь|покажи) баланс|найди (?:операцию|платёж|последн)|хватит ли денег|спиши|списать|удали|заплати|оплати|переведи|(?:нужно|надо|хочу) перевести|повтори (?:последний )?плат[её]ж (?:ООО|ИП|ЗАО|ОАО|ЧУП|УП|за))/iu.test(message.trim());
@@ -727,7 +777,9 @@ function App() {
     }
     setBusy(true); setError('');
     try {
-      const result = await mutate<{ run_id: string }>(session, '/chat', { message, continuation_id: continuation }, 'POST', { 'Idempotency-Key': retry.current.key });
+      const result = await mutate<{ run_id: string }>(session, '/chat', {
+        message, continuation_id: continuation, ...(choiceId ? { choice_id: choiceId } : {}),
+      }, 'POST', { 'Idempotency-Key': retry.current.key });
       animatedRuns.current.add(result.run_id);
       await refresh(result.run_id); retry.current = null; setDraft('');
     } catch (e) { setError((e as Error).message); setDraft(message); }
@@ -784,6 +836,11 @@ function App() {
         {historyState === 'ready' && !visibleRuns.length && <div className="welcome"><p>Запросы и результаты появятся здесь.</p></div>}
         {visibleRuns.map(run => <article key={run.run_id} className="turn" ref={run.run_id === latest ? latestTurn : null}>
           {run.message && <p className="user-message">{run.message}</p>}
+          {!!run.plan?.length && <ol className="run-plan" aria-label="План запроса">
+            {run.plan.map(step => <li key={step.id} data-status={step.status}>
+              <span>{step.label}</span><small>{planStatusLabels[step.status]}</small>
+            </li>)}
+          </ol>}
           <div className="answer">
             {!run.payment && <p className="run-status" role="status"><span className="status">{run.status === 'working' && run.activity
               ? activityLabels[run.activity] : runLabels[run.status] ?? 'Статус уточняется'}</span></p>}
@@ -800,7 +857,7 @@ function App() {
             {!run.payment && run.next_step && run.next_step !== run.answer && <p className="hint">{run.next_step}</p>}
             {offline.includes(run.run_id) && pendingStatuses.includes(run.status) && <small role="status">Восстанавливаем соединение…</small>}
             {!!run.choices?.length && <div className="choices" role="group" aria-label="Варианты выбора">{run.choices.map((choice, idx) =>
-              <button className="plain choice" disabled={busy} key={choice.id ?? choice.label ?? idx} onClick={() => void send(choice.message ?? choice.label, run.run_id)}>
+              <button className="plain choice" disabled={busy} key={choice.id ?? choice.label ?? idx} onClick={() => void send(choice.message ?? choice.label, run.run_id, choice.id)}>
                 <span>{choice.label}</span>
                 {choice.id && !choice.label.includes(choice.id) && <code className="choice-id">{choice.id}</code>}
               </button>)}</div>}
@@ -858,11 +915,28 @@ function App() {
                     {stage.at && <time dateTime={stage.at}>{formatTimestamp(stage.at)}</time>}</li>)}</ol>}
                 {!!run.trace?.length && <ol>{turnSteps(run).map((step, index, steps) => <li key={index} id={step.step_id && steps.findIndex(candidate => candidate.step_id === step.step_id) === index ? `step-${run.run_id}-${step.step_id}` : undefined}>
                   <strong>{traceLabels[step.operation] ?? step.operation}</strong>
+                  {step.purpose && <span className="hint">{step.purpose}</span>}
                   <span>{step.outcome?.startsWith("Шаг ") && traceLabels[step.operation] ? "" : step.outcome}</span>
+                  {step.arguments && <code className="trace-arguments">{compactArguments(step.arguments)}</code>}
+                  {!!step.rule_ids?.length && <span className="hint">Правила: {step.rule_ids.join(', ')}</span>}
+                  {(step.actor || step.duration_ms != null) && <small className="hint">
+                    {[step.actor && `Участник: ${auditActorLabels[step.actor] ?? step.actor}`,
+                      step.duration_ms != null && `Длительность: ${step.duration_ms} мс`].filter(Boolean).join(' · ')}
+                  </small>}
                   {step.at && <time dateTime={step.at}>{formatTimestamp(step.at)}</time>}
                 </li>)}</ol>}
                 <small>ID трассировки <code>{run.trace_id}</code></small>
               </details>
+              {!!run.audit?.length && <details className="mx-details audit">
+                <summary>Аудит операции ({run.audit.length})</summary>
+                <ol>{run.audit.map((entry, index) => <li key={index}>
+                  <strong>{auditActorLabels[entry.actor ?? ''] ?? entry.actor ?? 'Система'}</strong>
+                  <span> · {entry.action}</span>
+                  {entry.at && <time dateTime={entry.at}> · {formatTimestamp(entry.at)}</time>}
+                  {!!entry.rule_ids?.length && <span className="hint"> · правила {entry.rule_ids.join(', ')}</span>}
+                  {entry.details && Object.keys(entry.details).length > 0 && <code className="trace-arguments">{compactArguments(entry.details)}</code>}
+                </li>)}</ol>
+              </details>}
               <button className="plain" disabled={busy} onClick={() => void send('Почему ты так решил?', run.run_id)}>Почему?</button>
             </div>}
           </div>

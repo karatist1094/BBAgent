@@ -32,7 +32,7 @@
 Из `services/web` в двух терминалах:
 
 ```powershell
-python -m pip install -r requirements.txt
+python -m pip install -r requirements-dev.txt
 python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
 ```
 
@@ -68,18 +68,27 @@ npm.cmd test
 
 ## Сквозная проверка текстового стенда
 
-Поднимите изолированный Compose с исходными синтетическими данными. Укажите учётные данные синтетической сессии в переменных `BBAGENT_ACCEPTANCE_USERNAME` и `BBAGENT_ACCEPTANCE_PASSWORD`. Запустите из папки `services/web`.
+Из корня репозитория поднимите изолированный Compose с исходными синтетическими данными. Overlay публикует только Web на `127.0.0.1:18000`, отключает публичный LLM и использует FakeLLM:
 
 ```powershell
-python -m e2e.integrated_acceptance --url http://127.0.0.1:8000
+docker compose --env-file .env.example -p bbagent-acceptance `
+  -f docker-compose.yml -f docker-compose.acceptance.yml up --build -d --wait --wait-timeout 600
 ```
 
-Скрипт проверяет баланс, поиск и пустую выдачу, повтор архивной аренды с чтением исходного документа, отмену, уточнения и прогноз к пятнице. Используйте `--balance` для заданного контрольного остатка. Скрипт пишет идентификаторы трасс и выполняет отмену созданного им тестового черновика. Для подписи, ошибок банка и остальных критериев используйте [план приёмки](../../docs/technical-completion-and-acceptance-plan.md).
+Укажите учётные данные синтетической сессии в переменных `BBAGENT_ACCEPTANCE_USERNAME` и `BBAGENT_ACCEPTANCE_PASSWORD`. Запустите из папки `services/web`.
+
+```powershell
+python -m e2e.integrated_acceptance --url http://127.0.0.1:18000
+python -m e2e.release_acceptance --project bbagent-acceptance --port 18000 `
+  --hardware "local acceptance host" --output acceptance-report.json
+```
+
+Скрипт проверяет баланс, поиск и пустую выдачу, повтор архивной аренды с чтением исходного документа, отмену, уточнения и прогноз к пятнице. Используйте `--balance` для заданного контрольного остатка. Скрипт пишет идентификаторы трасс и выполняет отмену созданного им тестового черновика. Для подписи, ошибок банка и остальных критериев используйте [runbook приёмки](../../docs/acceptance-runbook.md).
 
 ## Подключение команды
 
 - `BBAGENT_KAFKA` содержит адреса брокеров через запятую. BFF пишет в `ui.commands` и читает `ui.events`. Для интеграции задайте PostgreSQL DSN в `BBAGENT_DB_URL`. Для изолированного демо используйте `memory://` и пустой `BBAGENT_KAFKA`.
 - Доверенный шлюз открывает сессию через `GET /session`, подставляя `X-Gateway-Secret` (значение `BBAGENT_GATEWAY_SECRET`), `X-Actor-ID`, `X-Client-ID` и `X-Can-Sign`. Числовые ID берутся из доверенного контекста. Шлюз должен удалять одноимённые заголовки входящего запроса и отдавать приложение по HTTPS.
 - `BBAGENT_BANK_URL` и `BBAGENT_BANK_TOKEN` настраивают прямой вызов стандартного банковского `/sign`. `BBAGENT_OTP_URL` задаёт командный endpoint доставки кода. Передавать OTP можно только по этому доверенному банковскому каналу. После неопределённого ответа BFF публикует запрос статуса с исходным ID решения и сохраняет состояние ожидания.
-- `RunUpdated` версии схемы 1 содержит `run_id` и `trace_id` в конверте. Payload — снимок с монотонной `version`, `status`, `answer` и при необходимости `payment`, `sources`, `choices`, `trace`, `forecast`, `balance`, `bank_status` и `signed_at`. Поля снимка описаны типами в `src/main.tsx`. Клиент после переподключения читает снимок и принимает только актуальные версии.
+- `RunUpdated` версии схемы 1 содержит `run_id` и `trace_id` в конверте. Payload — снимок с монотонной `version`, `status`, `answer` и при необходимости `payment`, `sources`, `choices`, `plan`, `audit`, `trace`, `forecast`, `balance`, `bank_status` и `signed_at`. Поля снимка описаны типами в `src/main.tsx`. Клиент после переподключения читает снимок и принимает только актуальные версии.
 - Команды отмены, изменения и сверки статуса описаны в [контрактах координатора](../coordinator/contracts/README.md).

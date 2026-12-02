@@ -12,7 +12,6 @@ from statistics import median
 from time import monotonic
 
 import httpx
-
 from integrated_acceptance import (
     AcceptanceSession,
     check_ambiguity,

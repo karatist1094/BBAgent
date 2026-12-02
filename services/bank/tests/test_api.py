@@ -368,6 +368,30 @@ def test_create_patch_and_sign_do_not_debit_until_actual_execution(client: TestC
     assert sum(item["documentId"] == document_id for item in transactions) == 1
 
 
+def test_http_cancel_sets_cancelled_status_and_revokes_otp(client: TestClient) -> None:
+    assert client.post("/admin/reset", headers=admin_headers(), json={"scenario": "S4"}).status_code == 200
+    document_id = create_ready_draft(client)
+    issue_otp(client, document_id, 30700047)
+    cancelled = client.post(
+        f"/api/v1/clients/{CLIENT_ID}/documents/{document_id}/cancel",
+        headers=headers(**{"X-Idempotency-Key": "00000000-0000-4000-8000-000000000010"}),
+        params={"version": 2},
+    )
+    assert cancelled.status_code == 200
+    assert cancelled.json()["status"]["name"] == "Отменён"
+    assert cancelled.json()["status"]["id"] == 17043
+    signed = client.post(
+        f"/api/v1/clients/{CLIENT_ID}/documents/{document_id}/sign",
+        headers=headers(**{"X-Idempotency-Key": "00000000-0000-4000-8000-000000000011"}),
+        json={"signerId": 30700047, "signType": "OTP_SMS", "signature": "123456"},
+    )
+    assert signed.status_code == 409
+    audit = client.get("/admin/audit", headers=admin_headers()).json()
+    cancelled_entry = next(item for item in audit if item["action"] == "document.draft.cancelled")
+    assert cancelled_entry["ruleIds"] == []
+    assert "runId" in cancelled_entry
+
+
 def test_idempotency_replay_and_conflicting_reuse(client: TestClient) -> None:
     body = {"docType": "PAYDOCBY", "serviceType": "MOBILE_CLIENT", "customerCreatorId": 30700047}
     key = "00000000-0000-4000-8000-000000000005"
@@ -508,20 +532,31 @@ def test_otp_is_bound_to_document_version_and_expires(client: TestClient) -> Non
     assert expired.json()["code"] == "OTP_EXPIRED"
 
 
-def test_draft_rejected_for_insufficient_funds_at_signature(client: TestClient) -> None:
+def test_draft_rejected_for_insufficient_funds_at_creation(client: TestClient) -> None:
     scenario = client.post("/admin/reset", headers=admin_headers(), json={"scenario": "S7_800"})
     assert scenario.status_code == 200
-    document_id = create_ready_draft(client, "1500.00")
-    issue_otp(client, document_id, 30700047)
-    result = client.post(
-        f"/api/v1/clients/{CLIENT_ID}/documents/{document_id}/sign",
-        headers=headers(**{"X-Idempotency-Key": "00000000-0000-4000-8000-000000000009"}),
-        json={"signerId": 30700047, "signType": "OTP_SMS", "signature": "123456"},
+    created = client.post(
+        f"/api/v1/clients/{CLIENT_ID}/documents",
+        headers=headers(**{"X-Idempotency-Key": "00000000-0000-4000-8000-000000000001"}),
+        json={
+            "docType": "PAYDOCBY",
+            "serviceType": "MOBILE_CLIENT",
+            "customerCreatorId": 30700047,
+        },
+    )
+    assert created.status_code == 201
+    document_id = created.json()["id"]
+    result = client.patch(
+        f"/api/v1/clients/{CLIENT_ID}/documents/{document_id}",
+        headers=headers(),
+        json={"attributes": payment_attributes("1500.00")},
     )
     balance = client.get(f"/api/v1/accounts/{ACCOUNT}/balance", headers=headers()).json()
 
     assert result.status_code == 422
     assert result.json()["code"] == "INSUFFICIENT_FUNDS"
+    assert result.json()["rule_id"] == "POL-003"
+    assert result.json()["details"]["deficit_amount"] == "700.00"
     assert balance["balance"] == "800.00"
 
 

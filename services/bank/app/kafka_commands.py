@@ -15,6 +15,7 @@ from app.mx.domain import REASONS, STAGES, Status, utc_text
 from app.mx.engine import CURRENCY_ALPHA
 from app.store import (
     STATUS_ACCEPTED,
+    STATUS_CANCELLED,
     STATUS_DRAFT,
     STATUS_EXECUTED,
     STATUS_READY,
@@ -875,7 +876,15 @@ class KafkaCommandProcessor:
             else:
                 result["shortfall_amount"] = "0.00"
                 result["forecast_status"] = "SUFFICIENT"
-
+        if not any(
+            component.get("kind") in {"historical_transaction", "estimated_recurring", "obligation"}
+            for component in components
+        ):
+            data_gaps.append(
+                "Нет истории движений и подтверждённых будущих операций: прогноз условный"
+            )
+            result["forecast_status"] = "INCOMPLETE"
+            result["conditional"] = True
         return result
 
     def _resolve_counterparty(self, client_id: int, ref: str) -> dict[str, Any]:
@@ -1074,6 +1083,8 @@ class KafkaCommandProcessor:
                 "recipientAccountCheck": account_check,
                 **({"sourceDocumentId": source_document_id} if source_document_id is not None else {}),
             },
+            run_id=run_id,
+            rule_ids=["POL-001", "POL-003", "POL-004"],
         )
         response: dict[str, Any] = {
             "command_id": command_id,
@@ -1092,6 +1103,40 @@ class KafkaCommandProcessor:
             "currency": currency,
             "purpose": purpose,
             "execution_date": exec_date_iso,
+            "policy_checks": [
+                {
+                    "rule_id": "POL-001",
+                    "severity": "INFO",
+                    "status": "PASS",
+                    "reason": "Сумма в положительной десятичной форме и в пределах лимита",
+                },
+                {
+                    "rule_id": "POL-003",
+                    "severity": "INFO",
+                    "status": "PASS",
+                    "reason": "Доступных средств достаточно с учётом резерва",
+                },
+                {
+                    "rule_id": "POL-004",
+                    "severity": "INFO",
+                    "status": "PASS",
+                    "reason": "Активный дубликат платежа не найден",
+                },
+                *(
+                    [{
+                        "rule_id": "POL-005",
+                        "severity": "WARN",
+                        "status": account_check["status"],
+                        "reason": (
+                            "Счёт получателя отличается от предыдущего исполненного платежа"
+                            if account_check["status"] == "CHANGED"
+                            else "В истории нет исполненного платежа этому получателю"
+                        ),
+                    }]
+                    if account_check["status"] in {"CHANGED", "NO_HISTORY"}
+                    else []
+                ),
+            ],
         }
         if min_balance is not None:
             response["min_balance"] = format_money(min_balance)
@@ -1272,7 +1317,7 @@ class KafkaCommandProcessor:
             raise BankError(409, "DOCUMENT_LOCKED", "Нельзя отменить документ в текущем статусе")
 
         doc_id = int(doc_row["id"])
-        cancelled = {**STATUS_REJECTED, "businessDescription": "Черновик отменен пользователем"}
+        cancelled = {**STATUS_CANCELLED, "businessDescription": "Черновик отменен пользователем"}
         db.execute(
             "UPDATE documents SET status = %s, version = version + 1 WHERE id = %s",
             (_json(cancelled), doc_id),
@@ -1377,6 +1422,7 @@ class KafkaCommandProcessor:
             STATUS_ACCEPTED["id"]: Status.ACCEPTED,
             STATUS_EXECUTED["id"]: Status.CREDITED,
             STATUS_REJECTED["id"]: Status.REJECTED,
+            STATUS_CANCELLED["id"]: Status.CANCELLED,
         }
         mapped = status_map.get(int(doc_status["id"]), Status.DRAFT)
         stage, label, next_step = STAGES[mapped]

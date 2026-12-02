@@ -283,4 +283,7 @@ def draft_result_to_card(
         card["recipient_account_check"] = check
     if isinstance(payload.get("created_at"), str):
         card["created_at"] = payload["created_at"]
+    policy_checks = payload.get("policy_checks")
+    if isinstance(policy_checks, list):
+        card["policy_checks"] = [item for item in policy_checks[:20] if isinstance(item, dict)]
     return card

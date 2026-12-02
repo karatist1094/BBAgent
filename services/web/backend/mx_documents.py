@@ -5,7 +5,6 @@ from pathlib import Path
 
 from lxml import etree
 
-
 NAMESPACE = "urn:iso:std:iso:20022:tech:xsd:"
 FORMATS = {
     "pain.001.001.09": ("CstmrCdtTrfInitn", "./PmtInf/CdtTrfTxInf", "./Amt/InstdAmt"),

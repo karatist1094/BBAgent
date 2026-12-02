@@ -317,6 +317,8 @@ def test_normalize_run_updated_structured_fields():
                 "target_date": "04.12.2026", "assumptions": ["Аренда 700 BYN"], "gaps": [], "sources": ["tx-1"],
             },
             "trace": [{"step_id": "s1", "operation": "search", "outcome": "OK", "status": "done", "at": "2026-12-01T10:00:00Z"}],
+            "plan": [{"id": "search", "label": "Найти операции", "status": "completed"}],
+            "audit": [{"at": "2026-12-01T10:00:00Z", "actor": "agent", "action": "AgentDecision:bank_read"}],
             "next_step": "Уточните контрагента",
         },
     )
@@ -324,6 +326,8 @@ def test_normalize_run_updated_structured_fields():
     assert updated["sources"][0]["step_id"] == "s1"
     assert updated["forecast"]["target_date"] == "04.12.2026"
     assert updated["trace"][0]["step_id"] == "s1"
+    assert updated["plan"][0]["status"] == "completed"
+    assert updated["audit"][0]["action"] == "AgentDecision:bank_read"
     assert updated["next_step"] == "Уточните контрагента"
 
 

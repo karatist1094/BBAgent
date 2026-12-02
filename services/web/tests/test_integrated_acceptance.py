@@ -1,7 +1,6 @@
 import json
 
 import httpx
-
 from e2e.integrated_acceptance import AcceptanceSession, check_repeat_signing
 
 

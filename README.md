@@ -56,15 +56,20 @@
 
 ## Запуск синтетического стенда
 
-В `.env` задайте `OPENROUTER_API_KEY`. Один ключ используется для чата, проверки ответов, эмбеддингов правил, распознавания документов, распознавания и озвучивания речи.
+Скопируйте `.env.example` в `.env` и задайте секреты. Публичный `OPENROUTER_API_KEY` допустим только для синтетических данных; для данных организаторов используйте локальный контур из [runbook](docs/acceptance-runbook.md).
 
 ```sh
-docker compose up -d --build --wait web coordinator_worker voice
+docker compose --env-file .env.example up -d --build --wait --wait-timeout 600
 ```
 
-Откройте http://127.0.0.1:8000. Конфигурация приёмки изолирует стенд и публикует только loopback-порт Web. FakeLLM входит в конфигурацию CI.
+Откройте http://127.0.0.1:8000. Для изолированной приёмки с FakeLLM используйте overlay и порт 18000:
 
-[Запуск и отчёт приёмки OpenRouter](docs/openrouter-acceptance.md) · [Защита данных](docs/production-architecture-and-llm-security.md)
+```sh
+docker compose --env-file .env.example -p bbagent-acceptance \
+  -f docker-compose.yml -f docker-compose.acceptance.yml up --build -d --wait --wait-timeout 600
+```
+
+[Runbook приёмки](docs/acceptance-runbook.md) · [Матрица доказательств](docs/evidence-index.md) · [Запуск и отчёт OpenRouter](docs/openrouter-acceptance.md) · [Защита данных](docs/production-architecture-and-llm-security.md)
 
 ## Документы
 
@@ -72,6 +77,8 @@ docker compose up -d --build --wait web coordinator_worker voice
 - [Вопросы организаторам](questions_for_organizers.md) — открытые вопросы по заданию.
 
 ## Статус
+
+На текущем дереве проходят: Agent 258 тестов, Bank 50, Coordinator 28, Knowledge 20, Web BFF 16 (1 интеграционный skip), Playwright 10, сборка Web и конфигурация Compose. Изолированный Compose FakeLLM прошёл 11 из 11 приёмочных кейсов; p50 2,16 с, p95 8,63 с. Точная модель, SHA и ограничения Gate D фиксируются в [матрице доказательств](docs/evidence-index.md).
 
 Демостенд MX проводит синтетический платёж через АБС, BISS и банк получателя и показывает подтверждения, зачисление, возврат и сверку. Можно открыть карточку в браузере или проверить передачу событий через локальный Kafka. [Запуск и сценарии MX](services/bank/MX.md)
 

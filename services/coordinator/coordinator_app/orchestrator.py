@@ -13,15 +13,33 @@ from sqlalchemy.orm import Session
 from mx_projection import RUN_STATE
 from mx_projection import status_update as mx_status_update
 
-from .audit import emit_audit_log, extract_rule_ids
+from .audit import emit_audit_log, extract_rule_ids, mask_pii
 from .config import Settings
-from .models import OutboxEvent, PendingCommand, ProcessedEvent, RunRecord, StepRecord, utcnow
+from .models import (
+    AuditEvent,
+    OutboxEvent,
+    PendingCommand,
+    ProcessedEvent,
+    RunRecord,
+    StepRecord,
+    utcnow,
+)
 from .observations import (
     bank_result_to_observation,
     draft_result_to_card,
     rules_found_to_observation,
 )
-from .scenario import action_fingerprint, allowed_actions, continues_previous, current_scenario, permits, public_text
+from .scenario import (
+    action_fingerprint,
+    allowed_actions,
+    continues_previous,
+    current_scenario,
+    permits,
+    public_text,
+)
+from .scenario import (
+    plan as scenario_plan,
+)
 from .schemas import (
     KafkaEnvelope,
     StepRequest,
@@ -122,16 +140,50 @@ def _is_textual_cancel(message: str) -> bool:
     }
 
 
+_TRACE_PURPOSE = {
+    "ChatSubmitted": "Запрос пользователя",
+    "Assistant": "Ответ пользователя",
+    "bank_read:list_accounts": "Получить счета клиента",
+    "bank_read:get_balance": "Проверить остаток по счёту",
+    "bank_read:find_counterparty": "Найти получателя в справочнике",
+    "bank_read:get_transactions": "Найти операции или документ в выписке",
+    "bank_read:get_payment_status": "Проверить статус платежа в банке",
+    "bank_read:calculate_forecast": "Рассчитать прогноз остатка",
+    "draft": "Подготовить черновик платежа",
+    "search_rules": "Найти банковское правило",
+    "answer": "Сформировать ответ с источниками",
+    "clarify": "Запросить недостающие параметры",
+    "cancel_draft": "Отменить черновик платежа",
+}
+
+
+def _bounded(value: Any, *, depth: int = 0) -> Any:
+    if depth > 4:
+        return "…"
+    if isinstance(value, str):
+        return value[:160] + ("…" if len(value) > 160 else "")
+    if isinstance(value, list):
+        return [_bounded(item, depth=depth + 1) for item in value[:5]]
+    if isinstance(value, dict):
+        return {str(key)[:64]: _bounded(item, depth=depth + 1) for key, item in list(value.items())[:20]}
+    return value
+
+
 def _build_trace(run: RunRecord) -> list[dict[str, Any]]:
     trace: list[dict[str, Any]] = []
-    for item in _loads_list(run.history_json):
-        if not isinstance(item, dict):
-            continue
+    items = [item for item in _loads_list(run.history_json) if isinstance(item, dict)]
+    for index, item in enumerate(items):
         role = item.get("role")
         content = str(item.get("content") or "")
         entry: dict[str, Any]
         if role == "user":
-            entry = {"operation": "ChatSubmitted", "outcome": "Запрос получен", "status": "COMPLETED"}
+            entry = {
+                "operation": "ChatSubmitted",
+                "purpose": _TRACE_PURPOSE["ChatSubmitted"],
+                "outcome": "Запрос получен",
+                "status": "COMPLETED",
+                "actor": "user",
+            }
         elif role == "step":
             action = str(item.get("action") or "step")
             args = item.get("arguments")
@@ -139,17 +191,127 @@ def _build_trace(run: RunRecord) -> list[dict[str, Any]]:
                 op = f"bank_read:{args['operation']}"
             else:
                 op = action
-            entry = {"operation": op, "outcome": content, "status": "COMPLETED"}
+            entry = {
+                "operation": op,
+                "purpose": _TRACE_PURPOSE.get(op, "Выполнить шаг агента"),
+                "outcome": content,
+                "status": "COMPLETED",
+                "actor": "agent",
+            }
+            if args is not None:
+                entry["arguments"] = _bounded(mask_pii(args))
+            rule_ids = extract_rule_ids(args)
+            if rule_ids:
+                entry["rule_ids"] = rule_ids
+            evidence = item.get("evidence")
+            if isinstance(evidence, list) and evidence:
+                entry["evidence"] = [str(value) for value in evidence[:10]]
         elif role == "assistant":
-            entry = {"operation": "Assistant", "outcome": content[:200], "status": "COMPLETED"}
+            entry = {
+                "operation": "Assistant",
+                "purpose": _TRACE_PURPOSE["Assistant"],
+                "outcome": content[:200],
+                "status": "COMPLETED",
+                "actor": "agent",
+            }
         else:
             continue
         if item.get("step_id"):
             entry["step_id"] = str(item["step_id"])
         if item.get("recorded_at"):
             entry["at"] = item["recorded_at"]
+        if index + 1 < len(items):
+            try:
+                from datetime import datetime
+
+                started = datetime.fromisoformat(str(item["recorded_at"]))
+                finished = datetime.fromisoformat(str(items[index + 1]["recorded_at"]))
+                entry["duration_ms"] = max(0, round((finished - started).total_seconds() * 1000))
+            except (KeyError, TypeError, ValueError):
+                pass
         trace.append(entry)
     return trace
+
+
+def _build_plan(run: RunRecord, session: Session) -> list[dict[str, Any]]:
+    history = _loads_list(run.history_json)
+    observations = _loads_list(run.observations_json)
+    scenario = current_scenario(run.active_message, history, observations)
+    actions: list[str] = []
+    current_prefix = f"{run.run_id}-s"
+    for item in history:
+        if not isinstance(item, dict) or item.get("role") != "step":
+            continue
+        step_id = str(item.get("step_id") or "")
+        if step_id and not step_id.startswith(current_prefix):
+            continue
+        action = str(item.get("action") or "")
+        args = item.get("arguments")
+        if action == "bank_read" and isinstance(args, dict) and args.get("operation"):
+            actions.append(f"bank_read:{args['operation']}")
+        elif action:
+            actions.append(action)
+    counts: dict[str, int] = {}
+    for action in actions:
+        counts[action] = counts.get(action, 0) + 1
+    has_history = any(item.get("role") in {"assistant", "step"} for item in history)
+
+    plan: list[dict[str, Any]] = []
+    first_open = True
+    for item_id, label, requirements in scenario_plan(scenario):
+        completed = False
+        if any(action == "__confirm__" for action, _ in requirements):
+            completed = run.state == "COMPLETED"
+            waiting = run.state == "WAITING_CONFIRMATION"
+        elif any(action == "__history__" for action, _ in requirements):
+            completed = has_history
+            waiting = False
+        else:
+            completed = any(counts.get(action, 0) >= minimum for action, minimum in requirements)
+            waiting = False
+        if run.state in {"COMPLETED", "CANCELLED"}:
+            completed = True
+        if completed:
+            status = "completed"
+        elif waiting or first_open and run.state in {
+            "RUNNING", "PROCESSING", "WAITING_DOCUMENTS", "WAITING_CLARIFICATION", "WAITING_CONFIRMATION",
+        }:
+            status = "in_progress"
+        elif first_open and run.state == "FAILED":
+            status = "failed"
+        else:
+            status = "pending"
+        if status in {"in_progress", "failed"}:
+            first_open = False
+        elif status == "completed" and first_open is False:
+            pass
+        plan.append({"id": item_id, "label": label, "status": status})
+    return plan
+
+
+def _build_audit(session: Session, run: RunRecord) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    rows = session.execute(
+        select(AuditEvent).where(AuditEvent.run_id == run.run_id).order_by(AuditEvent.id.asc()).limit(40)
+    ).scalars().all()
+    for row in rows:
+        try:
+            entry = json.loads(row.entry_json)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(entry, dict):
+            continue
+        entries.append(
+            {
+                "at": entry.get("timestamp"),
+                "actor": "user" if str(entry.get("actor") or "").startswith("subject:") else entry.get("actor"),
+                "action": entry.get("action"),
+                "rule_ids": entry.get("rule_ids") or [],
+                **({"duration_ms": entry["duration_ms"]} if entry.get("duration_ms") is not None else {}),
+                **({"details": entry["details"]} if entry.get("details") else {}),
+            }
+        )
+    return entries
 
 
 def _build_choices(run: RunRecord, arguments: dict[str, Any]) -> list[dict[str, Any]]:
@@ -422,6 +584,7 @@ def _build_forecast(
                 "horizon": horizon,
                 "assumptions": list(fc.get("assumptions") or arguments.get("assumptions") or []),
                 "gaps": list(fc.get("data_gaps") or []),
+                "components": list(fc.get("components") or []),
             }
             if fc.get("balance_as_of"):
                 result["balance_date"] = str(fc["balance_as_of"])
@@ -480,6 +643,10 @@ def _emit_run_updated(
     effective_trace = _build_trace(run) if trace is None else trace
     if effective_trace:
         payload["trace"] = effective_trace
+    payload["plan"] = _build_plan(run, session)
+    audit = _build_audit(session, run)
+    if audit:
+        payload["audit"] = audit
     if next_step:
         payload["next_step"] = next_step
     if activity:
@@ -739,6 +906,7 @@ def _handle_chat_submitted(
         raise ValueError("ChatSubmitted missing message or owner_id")
 
     is_cancel = _is_textual_cancel(message)
+    choice_id = str(payload.get("choice_id") or "").strip()
     continuation_id = payload.get("continuation_id")
     prev_run: RunRecord | None = None
     if isinstance(continuation_id, str) and continuation_id.strip():
@@ -753,6 +921,26 @@ def _handle_chat_submitted(
         if prev_run is not None and (continues_previous(message) or prev_run.state == "WAITING_CLARIFICATION"):
             initial_history = _loads_list(prev_run.history_json)[-49:]
             initial_observations = _loads_list(prev_run.observations_json)[-20:]
+        if prev_run is not None and choice_id:
+            selected_label = None
+            filtered_observations: list[dict[str, Any]] = []
+            for observation in initial_observations:
+                if not isinstance(observation, dict):
+                    continue
+                candidates = observation.get("candidates")
+                if not isinstance(candidates, list):
+                    filtered_observations.append(observation)
+                    continue
+                selected = [
+                    candidate for candidate in candidates
+                    if isinstance(candidate, dict) and str(candidate.get("id") or "") == choice_id
+                ]
+                if selected:
+                    selected_label = str(selected[0].get("name") or selected[0].get("label") or choice_id)
+                    filtered_observations.append({**observation, "candidates": selected})
+            if selected_label is not None:
+                initial_observations = filtered_observations
+                message = f"{prev_run.active_message} {selected_label}".strip()
 
         run = RunRecord(
             run_id=envelope.run_id,
@@ -1410,9 +1598,14 @@ def _handle_bank_result(
         payment_id = payload.get("payment_id")
         run = session.get(RunRecord, envelope.run_id)
         if run is None and isinstance(payment_id, str):
-            run = session.execute(
+            matches = session.execute(
                 select(RunRecord).where(RunRecord.payment_id == payment_id)
-            ).scalar_one_or_none()
+            ).scalars().all()
+            if len(matches) == 1:
+                run = matches[0]
+            elif len(matches) > 1:
+                logger.warning("Ambiguous MX BankResult payment_id=%s", payment_id)
+                return
         if run is None:
             logger.info("No matching run for MX BankResult payment_id=%s", payment_id)
             return
@@ -1763,7 +1956,12 @@ def process_incoming_event(
                     actor="user",
                     action="PaymentApproved",
                     trace_id=envelope.trace_id,
-                    details={"payment_id": envelope.payload.get("payment_id")},
+                    details={
+                        "payment_id": envelope.payload.get("payment_id"),
+                        "draft_version": envelope.payload.get("draft_version"),
+                        "decision_id": envelope.payload.get("decision_id"),
+                        "signed_at": envelope.payload.get("signed_at"),
+                    },
                 )
             elif envelope.type in ("EditDraft", "PaymentEdited"):
                 _handle_edit_draft(session, envelope, settings)

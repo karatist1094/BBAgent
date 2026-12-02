@@ -130,6 +130,10 @@ public final class PublicationGate {
         }
         if (!request.getObservations().isEmpty()) {
             Observation last = request.getObservations().getLast();
+            StepResponse grounded = GroundedBankWorkflow.explainObservation(request, last);
+            if (grounded != null) {
+                return grounded;
+            }
             if (last.getForecast() != null) {
                 return GroundedBankWorkflow.forecastResult(request, last);
             }

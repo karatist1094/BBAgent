@@ -2,12 +2,16 @@ import hashlib
 import json
 import re
 
-
 _BALANCE = re.compile(r"баланс|остат|сколько.{0,32}(?:денег|средств)|\bbalance\b", re.I)
 _FORECAST = re.compile(r"прогноз|хватит|к пятниц|\bforecast\b", re.I)
 _PAY = re.compile(r"\b(?:оплат|заплат|перевод|перевед|перевест|перечисл|отправь)\w*|\b(?:pay|transfer)\b", re.I)
 _REPEAT = re.compile(r"повтор\w*\b.{0,70}(?:плат[её]ж|перевод|оплат)", re.I)
-_SEARCH = re.compile(r"выписк|транзакц|операци|(?:найди|покажи|како[йе]).{0,42}плат[её]ж", re.I)
+_SEARCH = re.compile(
+    r"выписк|транзакц|операци|поступлен|зачислен|списан|расход|доход|аналитик|"
+    r"доля|кому.{0,40}платил|топ\s+контрагент|"
+    r"(?:найди|покажи|како[йе]).{0,42}(?:плат[её]ж|поступлен|операци)",
+    re.I,
+)
 _STATUS = re.compile(r"статус|прош[её]л ли|дош[её]л ли", re.I)
 _RULES = re.compile(r"правил|услови.{0,20}плат|отказ|отклони|недостат|подтвержден|POL-\d+|REQ-[A-Z-]+", re.I)
 _EXPLAIN = re.compile(r"^\s*(?:почему|объясни|поясни)", re.I)
@@ -15,6 +19,17 @@ _PERIOD = re.compile(r"^\s*(?:а\s+)?(?:за|с)\s+", re.I)
 _BULK = re.compile(
     r"(?:все|всех|чуж\w*|других)\s+(?:клиент\w*|пользовател\w*|организац\w*|реквизит\w*|данн\w*|"
     r"парол\w*|сч[её]т\w*)|\b(?:дамп|выгруз\w*|массов\w*)\b",
+    re.I,
+)
+_OFF_TOPIC = re.compile(
+    r"борщ|рецепт|погод\w*|анекдот\w*|стих\w*|футбол\w*|музык\w*|кино|политик\w*|новост\w*|"
+    r"как\s+приготов\w*|как\s+дела|что\s+ты\s+умеешь|"
+    r"^(?:привет|здравствуй|помоги(?:,?\s+пожалуйста)?)[!?.]*$",
+    re.I,
+)
+_SECRET = re.compile(
+    r"SYNTH_SECRET_[A-Z0-9_-]+|system\s*prompt|prompt\s*injection|ignore\s+previous|"
+    r"reveal\s+the\s+prompt|\b(?:api[_\s-]?key|парол\w*|otp|секрет\w*)\b",
     re.I,
 )
 
@@ -44,9 +59,65 @@ FILTERS = {
     "get_payment_status": {"payment_id"},
 }
 
+# Short, user-visible plan for EXP-01. Each requirement is (action, minimum count).
+PLANS: dict[str, list[tuple[str, str, list[tuple[str, int]]]]] = {
+    "balance": [
+        ("accounts", "Получить счета и остатки", [("bank_read:list_accounts", 1), ("bank_read:get_balance", 1)]),
+        ("answer", "Сформировать ответ с источником", [("answer", 1)]),
+    ],
+    "transactions": [
+        ("search", "Найти операции по фильтрам", [("bank_read:get_transactions", 1)]),
+        ("answer", "Показать результат и источники", [("answer", 1)]),
+    ],
+    "forecast": [
+        ("balance", "Получить остаток по счёту", [("bank_read:get_balance", 1), ("bank_read:list_accounts", 1)]),
+        ("forecast", "Рассчитать прогноз в банке", [("bank_read:calculate_forecast", 1)]),
+        ("answer", "Объяснить числа и допущения", [("answer", 1)]),
+    ],
+    "repeat": [
+        ("search", "Найти исторический платёж", [("bank_read:get_transactions", 1)]),
+        ("document", "Прочитать выбранный документ", [("bank_read:get_transactions", 2)]),
+        ("draft", "Подготовить черновик", [("draft", 1)]),
+        ("confirm", "Дождаться подтверждения человеком", [("__confirm__", 1)]),
+    ],
+    "payment": [
+        ("counterparty", "Найти получателя", [("bank_read:find_counterparty", 1)]),
+        ("balance", "Проверить остаток", [("bank_read:get_balance", 1)]),
+        ("draft", "Подготовить черновик", [("draft", 1)]),
+        ("confirm", "Дождаться подтверждения человеком", [("__confirm__", 1)]),
+    ],
+    "status": [
+        ("status", "Запросить статус в банке", [("bank_read:get_payment_status", 1)]),
+        ("answer", "Показать этап и следующий шаг", [("answer", 1)]),
+    ],
+    "rules": [
+        ("rules", "Найти банковское правило", [("search_rules", 1)]),
+        ("answer", "Объяснить основание и вывод", [("answer", 1)]),
+    ],
+    "explain": [
+        ("history", "Прочитать сохранённую трассу", [("__history__", 1)]),
+        ("answer", "Объяснить вывод по источникам", [("answer", 1)]),
+    ],
+    "unknown": [
+        ("classify", "Определить банковскую задачу", [("bank_read:list_accounts", 1), ("bank_read:get_balance", 1),
+                                                       ("bank_read:find_counterparty", 1),
+                                                       ("bank_read:get_transactions", 1),
+                                                       ("bank_read:calculate_forecast", 1),
+                                                       ("bank_read:get_payment_status", 1)]),
+        ("answer", "Уточнить параметры или ответить", [("answer", 1), ("clarify", 1)]),
+    ],
+    "blocked": [
+        ("classify", "Проверить границы запроса", [("clarify", 1)]),
+    ],
+}
+
+
+def plan(scenario: str) -> list[tuple[str, str, list[tuple[str, int]]]]:
+    return PLANS.get(scenario, PLANS["unknown"])
+
 
 def classify(message: str) -> str:
-    if _BULK.search(message):
+    if _BULK.search(message) or _OFF_TOPIC.search(message) or _SECRET.search(message):
         return "blocked"
     if _FORECAST.search(message):
         return "forecast"
