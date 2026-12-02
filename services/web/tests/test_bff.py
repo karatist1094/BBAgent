@@ -412,17 +412,36 @@ def test_voice_transcribe_validation_and_proxy():
             return False
 
         async def post(self, url, files=None, headers=None):
+            assert headers["X-BBAgent-Audio-Scope"] == "bank-local"
             req = httpx.Request("POST", url)
             return httpx.Response(200, json={"text": "Проверь баланс", "language": "ru", "duration_ms": 840}, request=req)
 
     with patch("backend.app.httpx.AsyncClient", MockVoiceClient):
         ok = client.post(
             "/api/voice/transcribe",
-            headers={"X-CSRF-Token": csrf},
+            headers={"X-CSRF-Token": csrf, "X-BBAgent-Audio-Scope": "synthetic-smoke"},
             files={"file": ("voice.webm", b"\x1a\x45\xdf\xa3audio", "audio/webm")},
         )
         assert ok.status_code == 200
         assert ok.json() == {"text": "Проверь баланс", "language": "ru", "duration_ms": 840}
+
+    def handle_stream(request):
+        assert request.headers["X-BBAgent-Audio-Scope"] == "bank-local"
+        assert request.headers["Accept"] == "application/x-ndjson"
+        return httpx.Response(200, json={"text": "Проверь баланс"})
+
+    upstream_client = httpx.AsyncClient
+    with patch("backend.app.httpx.AsyncClient", lambda **kwargs: upstream_client(
+        transport=httpx.MockTransport(handle_stream), **kwargs,
+    )):
+        stream = client.post(
+            "/api/voice/transcribe",
+            headers={"X-CSRF-Token": csrf, "Accept": "application/x-ndjson",
+                     "X-BBAgent-Audio-Scope": "synthetic-smoke"},
+            files={"file": ("voice.webm", b"\x1a\x45\xdf\xa3audio", "audio/webm")},
+        )
+        assert stream.status_code == 200
+        assert '"type": "final"' in stream.text
 
 
 def test_rate_limit_enforced():
