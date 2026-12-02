@@ -96,6 +96,17 @@ final class GroundedBankWorkflow {
 
     static StepResponse sharedQueries(StepRequest request) {
         String message = request.getMessage().strip();
+        if (message.toLowerCase(Locale.ROOT).startsWith("почему") && !request.getObservations().isEmpty()) {
+            Observation last = request.getObservations().getLast();
+            String commandId = text(last.getAdditionalFields(), "command_id");
+            if (commandId != null && request.getHistory().stream().anyMatch(item ->
+                    item.getStepId() != null && commandId.equals("cmd-" + item.getStepId()))) {
+                StepResponse explanation = explainObservation(request, last);
+                if (explanation != null) {
+                    return explanation;
+                }
+            }
+        }
         Matcher search = TRANSACTION_SEARCH.matcher(message);
         Matcher repeat = NAMED_REPEAT.matcher(message);
         boolean latestSearch = search.matches() && search.group(1) != null;
@@ -131,12 +142,6 @@ final class GroundedBankWorkflow {
         Observation latest = currentObservation(request);
         Observation lastStored = request.getObservations().isEmpty() ? null : request.getObservations().getLast();
         boolean why = message.toLowerCase(Locale.ROOT).startsWith("почему");
-        if (why && lastStored != null) {
-            StepResponse explanation = explainObservation(request, lastStored);
-            if (explanation != null) {
-                return explanation;
-            }
-        }
         if (why && isRefusalEvidence(lastStored) || isRefusalEvidence(latest)) {
             StepResponse refusal = insufficientFunds(request, latest, why);
             if (refusal != null) {
@@ -333,7 +338,7 @@ final class GroundedBankWorkflow {
             return null;
         }
         if (amount != null && amount.signum() <= 0) {
-            return clarify(request, "Сумма платежа должна быть больше нуля. Укажите корректную сумму.", List.of(), List.of());
+            return clarify(request, PaymentIntake.POSITIVE_AMOUNT_QUESTION, List.of(), List.of());
         }
         if (latest == null) {
             return read(request, BankReadOperation.FIND_COUNTERPARTY, BankReadFilters.builder().query(payee).build(), List.of());

@@ -64,7 +64,7 @@ public class StepService {
                     .stepId(request.getStepId())
                     .action(ActionType.CLARIFY)
                     .arguments(ClarifyArguments.builder()
-                            .question("Сумма платежа должна быть больше нуля. Укажите корректную сумму.")
+                            .question(PaymentIntake.POSITIVE_AMOUNT_QUESTION)
                             .build())
                     .evidence(List.of())
                     .build();

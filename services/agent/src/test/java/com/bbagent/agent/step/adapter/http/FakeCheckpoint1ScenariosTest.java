@@ -428,6 +428,55 @@ class FakeCheckpoint1ScenariosTest {
     }
 
     @Test
+    void explainsInvalidAmountFromThePreviousClarification() throws Exception {
+        ObjectNode request = mapper.readTree("""
+                {
+                  "schema_version": 1, "run_id": "run_why", "step_id": "why_1", "trace_id": "trace_why",
+                  "message": "Почему ты так решил?",
+                  "history": [
+                    {"role":"user","content":"Оплати счёт ООО Ромашка на -150 BYN за услуги"},
+                    {"role":"assistant","content":"Сумма платежа должна быть больше нуля. Укажите корректную сумму."},
+                    {"role":"user","content":"Почему ты так решил?"}
+                  ],
+                  "observations": [],
+                  "allowed_actions": ["answer"]
+                }
+                """).asObject();
+        mvc.perform(step(request.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("answer"))
+                .andExpect(jsonPath("$.arguments.text", containsString("нулевой или отрицательной")))
+                .andExpect(jsonPath("$.arguments.text", containsString("Черновик не создан")))
+                .andExpect(jsonPath("$.arguments.next_step", containsString("больше нуля")));
+    }
+
+    @Test
+    void explainsAnEmptySearchWithItsBankObservation() throws Exception {
+        ObjectNode request = mapper.readTree("""
+                {
+                  "schema_version": 1, "run_id": "run_why", "step_id": "why_1", "trace_id": "trace_why",
+                  "message": "Почему ты так решил?",
+                  "history": [
+                    {"role":"user","content":"Найди платёж за аренду за ноябрь 2020"},
+                    {"role":"step","content":"Запрос выписки","step_id":"empty_step","action":"bank_read"},
+                    {"role":"user","content":"Почему ты так решил?"}
+                  ],
+                  "observations": [
+                    {"id":"old_transactions","kind":"transactions","transactions":[{"document_id":"old_doc"}]},
+                    {"id":"empty_transactions","kind":"transactions","command_id":"cmd-empty_step","transactions":[]}
+                  ],
+                  "allowed_actions": ["bank_read", "answer"]
+                }
+                """).asObject();
+        mvc.perform(step(request.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("answer"))
+                .andExpect(jsonPath("$.arguments.text", containsString("Банк вернул пустой список")))
+                .andExpect(jsonPath("$.arguments.sources[0]").value("empty_transactions"))
+                .andExpect(jsonPath("$.evidence.length()").value(1));
+    }
+
+    @Test
     void transactionPeriodFollowUpWithNoPriorSearchAsksForContext() throws Exception {
         mvc.perform(step(minimalRequest("unbound_oct", "А за октябрь?", "bank_read", "answer", "clarify")))
                 .andExpect(status().isOk())

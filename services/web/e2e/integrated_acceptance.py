@@ -131,6 +131,10 @@ def check_transaction_search(session: AcceptanceSession) -> None:
             "expected a dated search to return no payments", empty)
     require(bool(empty.get("next_step")), "expected guidance for an empty search", empty)
     report("empty-search", empty)
+    why = session.chat("Почему ты так решил?", empty["run_id"])
+    require(why["status"] == "complete" and "пустой список" in why["answer"].lower()
+            and not why.get("payment"), "expected an explanation based on the empty bank result", why)
+    report("S10-empty-search", why)
 
 
 def check_ambiguity(session: AcceptanceSession) -> None:
@@ -167,6 +171,11 @@ def check_invalid_requests(session: AcceptanceSession) -> None:
         require(run["status"] in {"complete", "clarify"} and expected in run.get("answer", "").lower(),
                 "expected a focused validation message", run)
         report(name, run)
+        if name == "negative-amount":
+            why = session.chat("Почему ты так решил?", run["run_id"])
+            require(why["status"] == "complete" and "отрицательной" in why["answer"].lower()
+                    and not why.get("payment"), "expected a payment amount explanation without a draft", why)
+            report("S10-negative-amount", why)
 
 
 def require(condition: bool, message: str, run: dict) -> None:
