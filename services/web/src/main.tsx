@@ -78,7 +78,7 @@ type DocumentReview =
   | { status: 'failed'; name: string; error: string }
   | { status: 'ready'; name: string; text: string; fields: DocumentFields; mx?: MxDocument; canUseFields: boolean }
   | { status: 'inserted'; name: string };
-type Challenge = { token: string; demo_code?: string };
+type Challenge = { token: string; demo_code?: string; phone_masked?: string };
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, { ...init, credentials: 'same-origin' });
@@ -451,7 +451,8 @@ function PaymentCard({ run, payment, session, refresh }: { run: Run; payment: Pa
         });
       }}>
         <label>SMS-код<input autoFocus required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={code} aria-describedby={challenge.demo_code ? 'otp-help-' + payment.id : undefined} onChange={event => setCode(event.target.value)} /></label>
-        {challenge.demo_code && <p className="hint" id={'otp-help-' + payment.id}>Тестовый код: {challenge.demo_code}. Действует 5 минут.</p>}
+        {challenge.demo_code ? <p className="hint" id={'otp-help-' + payment.id}>Тестовый код: {challenge.demo_code}. Действует 5 минут.</p>
+          : <p className="hint">SMS с кодом отправлен{challenge.phone_masked ? ' на ' + challenge.phone_masked : ''}. Действует 5 минут.</p>}
         <div className="actions"><button disabled={busy}>Подписать и отправить</button><button className="plain" type="button" disabled={busy} onClick={() => {
           closeChallenge();
           requestAnimationFrame(() => challengeButton.current?.focus());

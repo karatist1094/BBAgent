@@ -1066,7 +1066,7 @@ class BankStore:
         signer_id: int,
         request_id: str,
         actor_user_id: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], str]:
         self.client(client_id)
         with self._transaction() as db:
             row = db.execute(
@@ -1126,7 +1126,14 @@ class BankStore:
                     "profileUserId": actor_user_id,
                 },
             )
-        return {"challengeId": challenge_id, "expiresAt": expires_at.isoformat()}
+        return {"challengeId": challenge_id, "expiresAt": expires_at.isoformat()}, self.otp_code
+
+    def revoke_otp(self, challenge_id: str) -> None:
+        with self._transaction() as db:
+            db.execute(
+                "UPDATE otp_challenges SET consumed_at=%s WHERE challenge_id=%s AND consumed_at IS NULL",
+                (datetime.now(UTC).isoformat(), challenge_id),
+            )
 
     def sign_document(
         self,

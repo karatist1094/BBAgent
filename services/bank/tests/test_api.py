@@ -15,6 +15,14 @@ ACCOUNT = "BY02BPSB30121962750139330010"
 CLIENT_ID = 2000000020
 
 
+class RecordingSmsGateway:
+    def __init__(self) -> None:
+        self.messages: list[tuple[str, str]] = []
+
+    def send(self, phone: str, code: str) -> None:
+        self.messages.append((phone, code))
+
+
 @pytest.fixture
 def client(bank_store: BankStore) -> Iterator[TestClient]:
     store = bank_store
@@ -44,6 +52,7 @@ def client(bank_store: BankStore) -> Iterator[TestClient]:
                     sign_limit="5000.00",
                     signature_level="FIRST",
                     can_sign=True,
+                    phone="+375291112244",
                 )
             if access_token == "viewer-token":
                 return BankUser(
@@ -57,6 +66,18 @@ def client(bank_store: BankStore) -> Iterator[TestClient]:
                     signature_level="",
                     can_sign=False,
                 )
+            if access_token == "no-phone-token":
+                return BankUser(
+                    user_id="no-phone-sub",
+                    username="no-phone",
+                    bank_client_id=CLIENT_ID,
+                    bank_user_id=30700047,
+                    position_id=1100000025,
+                    roles=frozenset({"CLIENT_ACCOUNTANT"}),
+                    sign_limit="5000.00",
+                    signature_level="FIRST",
+                    can_sign=True,
+                )
             if access_token != "user-token":
                 raise BankError(401, "INVALID_ACCESS_TOKEN", "Invalid access token")
             return BankUser(
@@ -69,6 +90,7 @@ def client(bank_store: BankStore) -> Iterator[TestClient]:
                 sign_limit="5000.00",
                 signature_level="FIRST",
                 can_sign=True,
+                phone="+375291112233",
             )
 
         async def close(self) -> None:
@@ -77,7 +99,7 @@ def client(bank_store: BankStore) -> Iterator[TestClient]:
         async def ready(self, timeout_seconds: float = 1.0) -> bool:
             return True
 
-    app = create_app(store, FakeProfileIdentityClient())
+    app = create_app(store, FakeProfileIdentityClient(), RecordingSmsGateway())
     with TestClient(app) as test_client:
         yield test_client
     store.close()
@@ -154,6 +176,28 @@ def issue_otp(
     )
     assert response.status_code == 201
     assert response.json()["expiresAt"]
+    assert client.app.state.sms_gateway.messages[-1][1] == "123456"
+
+
+def test_otp_is_sent_to_the_profile_phone_and_requires_a_phone(client: TestClient) -> None:
+    document_id = create_ready_draft(client)
+    response = client.post(
+        f"/api/v1/clients/{CLIENT_ID}/documents/{document_id}/otp",
+        headers=headers(),
+        json={"signerId": 30700047},
+    )
+
+    assert response.status_code == 201
+    assert response.json()["phoneMasked"] == "***2233"
+    assert client.app.state.sms_gateway.messages[-1] == ("+375291112233", "123456")
+
+    missing_phone = client.post(
+        f"/api/v1/clients/{CLIENT_ID}/documents/{document_id}/otp",
+        headers=headers(Authorization="Bearer no-phone-token"),
+        json={"signerId": 30700047},
+    )
+    assert missing_phone.status_code == 422
+    assert missing_phone.json()["code"] == "PHONE_REQUIRED"
 
 
 def test_routes_use_profile_identity_and_archive_client_fixture(client: TestClient) -> None:

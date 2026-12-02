@@ -1199,6 +1199,7 @@ async def challenge(
                 replace(row, data)
     eligible(data, payment, body.version)
     token, expires = secrets.token_urlsafe(32), time.time() + 300
+    phone_masked = None
     if BROKERS:
         signer_id = _parse_int_id(actor["actor"], "В профиле отсутствует идентификатор подписанта.")
         _parse_int_id(actor["client"], "В профиле отсутствует идентификатор клиента.")
@@ -1227,12 +1228,23 @@ async def challenge(
                 if response.status_code in (400, 404, 422):
                     raise HTTPException(422, _extract_bank_error(response, "Не удалось запросить SMS для этого документа."))
                 response.raise_for_status()
+                try:
+                    delivery = response.json()
+                except ValueError:
+                    delivery = {}
+                if isinstance(delivery, dict) and isinstance(delivery.get("phoneMasked"), str):
+                    phone_masked = delivery["phoneMasked"]
         except httpx.HTTPError:
             raise HTTPException(502, "Не удалось запросить SMS. Повторите попытку.")
     STORE.upsert_challenge(payment_id, actor["id"], body.version, token, expires)
     result.headers["Cache-Control"] = "no-store"
     demo_code = "420156" if not BROKERS else os.getenv("BBAGENT_SYNTHETIC_OTP_CODE", "").strip()
-    return {"token": token, "expires_in": 180, "demo_code": demo_code if re.fullmatch(r"[0-9]{6}", demo_code) else None}
+    return {
+        "token": token,
+        "expires_in": 180,
+        "phone_masked": phone_masked,
+        "demo_code": demo_code if re.fullmatch(r"[0-9]{6}", demo_code) else None,
+    }
 
 
 @app.post("/payments/{payment_id}/confirm")
