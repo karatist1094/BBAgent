@@ -105,7 +105,7 @@ final class GroundedBankWorkflow {
                 && !request.getObservations().isEmpty()) {
             Observation last = request.getObservations().getLast();
             String commandId = text(last.getAdditionalFields(), "command_id");
-            if ("payment_status".equals(last.getKind()) || commandId != null && request.getHistory().stream().anyMatch(item ->
+            if (commandId != null && request.getHistory().stream().anyMatch(item ->
                     item.getStepId() != null && commandId.equals("cmd-" + item.getStepId()))) {
                 StepResponse explanation = explainObservation(request, last);
                 if (explanation != null) {
