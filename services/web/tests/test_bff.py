@@ -319,6 +319,23 @@ def test_normalize_run_updated_structured_fields():
     assert updated["next_step"] == "Уточните контрагента"
 
 
+def test_payment_signature_trace_survives_bank_snapshots():
+    signature = {"operation": "POST /sign", "decision_id": "approval-1", "outcome": "Принят банком"}
+    upstream = {"operation": "bank_read:get_payment", "outcome": "SETTLED"}
+    current = {"payment": {"id": "p1"}, "trace": [signature]}
+    snapshot = {"version": 3, "payment": {"id": "p1"}, "trace": [upstream]}
+
+    settled = normalize_run_updated(current, snapshot)
+    credited = normalize_run_updated(settled, snapshot | {"version": 4})
+    assert credited["trace"] == [upstream, signature]
+    assert normalize_run_updated(
+        credited, snapshot | {"version": 5, "trace": [upstream, signature]}
+    )["trace"] == [upstream, signature]
+    assert normalize_run_updated(
+        credited, snapshot | {"version": 6, "payment": {"id": "p2"}}
+    )["trace"] == [upstream]
+
+
 def test_security_headers_and_pii_masking():
     client = TestClient(app)
     res = client.get("/health")

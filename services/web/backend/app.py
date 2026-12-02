@@ -400,6 +400,16 @@ def normalize_run_updated(current: dict, data: dict, event_time: str | None = No
         if value is not None:
             updated[field] = value
 
+    if "trace" in data and payment is not None and payment["id"] == (current.get("payment") or {}).get("id"):
+        trace = updated.get("trace") or []
+        decision_ids = {step.get("decision_id") for step in trace if step.get("operation") == "POST /sign"}
+        local_signatures = [
+            step for step in current.get("trace", [])
+            if step.get("operation") == "POST /sign" and step.get("decision_id") not in decision_ids
+        ]
+        if local_signatures:
+            updated["trace"] = trace + local_signatures
+
     raw_choices = data.get("choices") if "choices" in data else data.get("clarify_options") if "clarify_options" in data else data.get("options")
     if raw_choices is not None:
         updated["choices"] = raw_choices
