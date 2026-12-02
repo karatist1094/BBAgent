@@ -92,6 +92,18 @@ class FakeCheckpoint1ScenariosTest {
     }
 
     @Test
+    void datedSearchUsesTheSameReadOnlyWorkflowAsLiveMode() throws Exception {
+        mvc.perform(step(minimalRequest("dated_search", "Найди платёж за аренду за ноябрь 2020",
+                        "bank_read", "answer", "clarify", "draft")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("bank_read"))
+                .andExpect(jsonPath("$.arguments.operation").value("get_transactions"))
+                .andExpect(jsonPath("$.arguments.filters.date_from").value("2020-11-01"))
+                .andExpect(jsonPath("$.arguments.filters.date_to").value("2020-11-30"));
+        assertThat(llm.callCount()).isZero();
+    }
+
+    @Test
     void handlesS1BalanceFlowWithoutManualScripting() throws Exception {
         mvc.perform(step(minimalRequest("s1_1", "Сколько у меня сейчас денег?", "bank_read", "answer")))
                 .andExpect(status().isOk())

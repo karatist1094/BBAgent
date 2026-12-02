@@ -115,6 +115,8 @@ def test_transcribe_stream_exposes_segments_and_one_final_transcript():
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("application/x-ndjson")
     assert [json.loads(line) for line in response.iter_lines()] == [
+        {"type": "status", "stage": "decoding"},
+        {"type": "status", "stage": "recognizing"},
         {"type": "partial", "text": "Переведи 500 BYN"},
         {"type": "partial", "text": "Переведи 500 BYN на счёт аренды"},
         {"type": "final", "text": "Переведи 500 BYN на счёт аренды", "language": "ru", "duration_ms": 1000},
@@ -152,6 +154,7 @@ def test_rejects_long_or_invalid_audio_before_inference():
 @pytest.fixture
 def openrouter(monkeypatch):
     monkeypatch.setattr(voice_app, "VOICE_PROVIDER", "openrouter")
+    monkeypatch.setattr(voice_app, "ALLOW_EXTERNAL_SMOKE", True)
     monkeypatch.setattr(voice_app, "OPENROUTER_API_KEY", "synthetic-test-key")
     monkeypatch.setattr(voice_app, "OPENROUTER_STT_MODEL", "openai/whisper-large-v3")
     monkeypatch.setattr(voice_app, "WHISPER_LANGUAGE", "ru")
@@ -173,17 +176,18 @@ def test_openrouter_transcribes_only_valid_audio_with_zdr(openrouter, monkeypatc
             assert (audio.getnchannels(), audio.getframerate(), audio.getnframes()) == (1, 16_000, 16_000)
         return httpx.Response(200, json={"text": " Оплата\n счёта "})
 
-    client_class = httpx.Client
-    monkeypatch.setattr(voice_app.httpx, "Client", lambda **kwargs: client_class(
+    client_class = httpx.AsyncClient
+    monkeypatch.setattr(voice_app.httpx, "AsyncClient", lambda **kwargs: client_class(
         transport=httpx.MockTransport(handle), **kwargs,
     ))
     with TestClient(voice_app.app) as client:
         assert client.get("/ready").status_code == 200
         assert client.get("/health").json()["provider"] == "openrouter"
-        invalid = client.post("/transcribe", files={"file": ("bad.wav", wav_audio(61), "audio/wav")})
+        headers = {"X-BBAgent-Audio-Scope": "synthetic-smoke"}
+        invalid = client.post("/transcribe", headers=headers, files={"file": ("bad.wav", wav_audio(61), "audio/wav")})
         assert invalid.status_code == 422
         assert not requests
-        response = client.post("/transcribe", files={"file": ("private-name.wav", wav_audio(1), "audio/wav")})
+        response = client.post("/transcribe", headers=headers, files={"file": ("private-name.wav", wav_audio(1), "audio/wav")})
     assert response.status_code == 200
     assert response.json() == {"text": "Оплата счёта", "language": "ru", "duration_ms": 1000}
     assert b"private-name.wav" not in requests[0].content
@@ -203,12 +207,13 @@ def test_openrouter_fails_closed(openrouter, monkeypatch, upstream):
         urls.append(str(request.url))
         return upstream
 
-    client_class = httpx.Client
-    monkeypatch.setattr(voice_app.httpx, "Client", lambda **kwargs: client_class(
+    client_class = httpx.AsyncClient
+    monkeypatch.setattr(voice_app.httpx, "AsyncClient", lambda **kwargs: client_class(
         transport=httpx.MockTransport(handle), **kwargs,
     ))
     response = TestClient(voice_app.app).post(
-        "/transcribe", files={"file": ("voice.wav", wav_audio(1), "audio/wav")},
+        "/transcribe", headers={"X-BBAgent-Audio-Scope": "synthetic-smoke"},
+        files={"file": ("voice.wav", wav_audio(1), "audio/wav")},
     )
     assert response.status_code == 503
     assert response.json() == {"detail": "Speech inference is unavailable"}
@@ -220,3 +225,20 @@ def test_openrouter_requires_credentials_at_startup(openrouter, monkeypatch):
     monkeypatch.setattr(voice_app, "OPENROUTER_API_KEY", "")
     with pytest.raises(RuntimeError, match="requires an API key"), TestClient(voice_app.app):
         pytest.fail("Voice started without credentials")
+
+
+def test_openrouter_requires_separate_smoke_opt_in(openrouter, monkeypatch):
+    monkeypatch.setattr(voice_app, "ALLOW_EXTERNAL_SMOKE", False)
+    with pytest.raises(RuntimeError, match="separate synthetic smoke opt-in"), TestClient(voice_app.app):
+        pytest.fail("Voice started with external processing enabled")
+
+
+@pytest.mark.parametrize("headers", [{}, {"X-BBAgent-Audio-Scope": "bank-local"}])
+def test_openrouter_rejects_bank_and_unclassified_audio_before_parsing(openrouter, monkeypatch, headers):
+    def unexpected_parse(*_args):
+        pytest.fail("External voice backend tried to read bank audio")
+
+    monkeypatch.setattr(voice_app, "_parse_audio", unexpected_parse)
+    with TestClient(voice_app.app) as client:
+        response = client.post("/transcribe", headers=headers, content=b"bank audio")
+    assert response.status_code == 503

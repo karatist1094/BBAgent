@@ -109,10 +109,10 @@ final class GroundedBankWorkflow {
         }
         Matcher search = TRANSACTION_SEARCH.matcher(message);
         Matcher repeat = NAMED_REPEAT.matcher(message);
-        boolean latestSearch = search.matches() && search.group(1) != null;
+        boolean specificSearch = search.matches() && (search.group(1) != null || search.group(3) != null);
         boolean namedRepeat = repeat.matches();
         boolean selectedDocument = message.toLowerCase(Locale.ROOT).startsWith(DOCUMENT_SELECTION);
-        if (!latestSearch && !namedRepeat && !selectedDocument) {
+        if (!specificSearch && !namedRepeat && !selectedDocument) {
             return null;
         }
         Observation latest = currentObservation(request);
@@ -120,7 +120,7 @@ final class GroundedBankWorkflow {
                 && (request.getHistory().isEmpty() || !"user".equals(request.getHistory().getLast().getRole()))) {
             return null;
         }
-        if (latestSearch) {
+        if (specificSearch) {
             return searchTransactions(request, search, latest);
         }
         if (namedRepeat) {

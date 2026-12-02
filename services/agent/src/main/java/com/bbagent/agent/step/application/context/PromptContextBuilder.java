@@ -82,13 +82,20 @@ public final class PromptContextBuilder {
         List<HistoryItem> history = request.getHistory() == null ? List.of() : request.getHistory();
         List<Observation> observations = request.getObservations() == null ? List.of() : request.getObservations();
         List<String> observationIds = extractObservationIds(observations);
+        ArrayNode observationData = scrubItemsToArray(observations);
+        if (tokenizePii) {
+            // Register bank-supplied names before processing chat or repeated names in other observations.
+            piiTokenizer.tokenizeNode(observationData, tokenMap);
+        }
 
         String stepContextJson = serializeJsonSafely(buildStepContextNode(request, allowedActions, observationIds));
         String rawMessage = secretScrubber.scrubText(request.getMessage() == null ? "" : request.getMessage());
         String maybeTokenizedMessage = tokenizePii ? piiTokenizer.tokenizeText(rawMessage, tokenMap) : rawMessage;
         String sanitizedMessage = escapePlainTextBreakouts(maybeTokenizedMessage);
-        String historyJson = serializeJsonSafely(scrubItemsToArray(history, tokenizePii ? tokenMap : null));
-        String observationsJson = serializeJsonSafely(scrubItemsToArray(observations, tokenizePii ? tokenMap : null));
+        ArrayNode historyData = scrubItemsToArray(history);
+        String historyJson = serializeJsonSafely(tokenizePii ? piiTokenizer.tokenizeNode(historyData, tokenMap) : historyData);
+        String observationsJson = serializeJsonSafely(tokenizePii
+                ? piiTokenizer.tokenizeNode(observationData, tokenMap) : observationData);
 
         String contextPayload = """
                 <step_context>
@@ -161,13 +168,12 @@ public final class PromptContextBuilder {
         return array;
     }
 
-    private ArrayNode scrubItemsToArray(List<?> items, PiiTokenizer.TokenMap tokenMap) {
+    private ArrayNode scrubItemsToArray(List<?> items) {
         ArrayNode array = JsonNodeFactory.instance.arrayNode(items.size());
         for (Object item : items) {
             if (item != null) {
                 JsonNode tree = objectMapper.valueToTree(item);
-                JsonNode scrubbed = secretScrubber.scrubNode(tree);
-                array.add(tokenMap != null ? piiTokenizer.tokenizeNode(scrubbed, tokenMap) : scrubbed);
+                array.add(secretScrubber.scrubNode(tree));
             }
         }
         return array;
