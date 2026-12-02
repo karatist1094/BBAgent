@@ -376,6 +376,66 @@ class FakeCheckpoint1ScenariosTest {
     }
 
     @Test
+    void transactionPeriodFollowUpKeepsFiltersAndReadsFreshEvidence() throws Exception {
+        ObjectNode request = mapper.readTree("""
+                {
+                  "schema_version": 1, "run_id": "run_oct", "step_id": "oct_1", "trace_id": "trace_oct",
+                  "message": "А за октябрь?",
+                  "history": [
+                    {"role": "user", "content": "Покажи поступления от Агро-Плюс за ноябрь 2026"},
+                    {"role": "step", "content": "Запрос выписки", "step_id": "nov_1", "action": "bank_read",
+                     "arguments": {"operation": "get_transactions", "filters": {
+                        "query": "Агро-Плюс", "direction": "credit", "currency": "BYN", "min_amount": "10.00",
+                        "date_from": "2026-11-01", "date_to": "2026-11-30", "cursor": "old-page", "limit": 20
+                     }}},
+                    {"role": "assistant", "content": "Поступления за ноябрь"},
+                    {"role": "user", "content": "А за октябрь?"}
+                  ],
+                  "observations": [
+                    {"id": "nov_source", "kind": "transactions", "command_id": "cmd-nov_1",
+                     "transactions": [{"document_id": "nov_doc", "amount": "900.00", "currency": "BYN"}]}
+                  ],
+                  "allowed_actions": ["bank_read", "answer", "clarify"]
+                }
+                """).asObject();
+
+        mvc.perform(step(request.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("bank_read"))
+                .andExpect(jsonPath("$.arguments.filters.query").value("Агро-Плюс"))
+                .andExpect(jsonPath("$.arguments.filters.direction").value("credit"))
+                .andExpect(jsonPath("$.arguments.filters.currency").value("BYN"))
+                .andExpect(jsonPath("$.arguments.filters.min_amount").value("10.00"))
+                .andExpect(jsonPath("$.arguments.filters.limit").value(20))
+                .andExpect(jsonPath("$.arguments.filters.date_from").value("2026-10-01"))
+                .andExpect(jsonPath("$.arguments.filters.date_to").value("2026-10-31"))
+                .andExpect(jsonPath("$.arguments.filters.cursor").doesNotExist());
+
+        request.put("step_id", "oct_2");
+        request.withArray("history").add(mapper.readTree("""
+                {"role":"step", "content":"Запрос выписки за октябрь", "step_id":"oct_1", "action":"bank_read"}
+                """));
+        request.withArray("observations").add(mapper.readTree("""
+                {"id":"oct_source", "kind":"transactions", "command_id":"cmd-oct_1",
+                 "transactions":[{"date":"2026-10-12","document_id":"oct_doc","amount":"25.00","currency":"BYN"}]}
+                """));
+        mvc.perform(step(request.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("answer"))
+                .andExpect(jsonPath("$.arguments.text", containsString("25.00 BYN")))
+                .andExpect(jsonPath("$.arguments.sources[0]").value("oct_source"))
+                .andExpect(jsonPath("$.evidence.length()").value(1));
+    }
+
+    @Test
+    void transactionPeriodFollowUpWithNoPriorSearchAsksForContext() throws Exception {
+        mvc.perform(step(minimalRequest("unbound_oct", "А за октябрь?", "bank_read", "answer", "clarify")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("clarify"))
+                .andExpect(jsonPath("$.arguments.question", containsString("Какие операции")));
+    }
+
+    @Test
     void routesStatementSearchAnalyticsAndEmptyResultsWithoutFallingBackToBalance() throws Exception {
         // S2 filtered incoming by counterparty and month
         mvc.perform(step(minimalRequest("s2_1", "Покажи поступления от Агро-Плюс за ноябрь",

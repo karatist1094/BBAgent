@@ -48,6 +48,10 @@ public class StepService {
                 return clarification;
             }
         }
+        StepResponse followUp = GroundedBankWorkflow.transactionPeriodFollowUp(request, decisions);
+        if (followUp != null) {
+            return decisions.validateDecision(request, followUp);
+        }
         StepResponse shared = GroundedBankWorkflow.sharedQueries(request);
         if (shared != null) {
             return decisions.validateDecision(request, shared);

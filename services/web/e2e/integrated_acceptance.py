@@ -111,6 +111,21 @@ def check_transaction_search(session: AcceptanceSession) -> None:
             "expected the historical document as a source", result)
     report("transaction-search", result)
 
+    november = session.chat("Найди платёж за аренду за ноябрь 2026")
+    require(november["status"] == "complete", "expected November rent search to finish", november)
+    require(any(source.get("id") == "20095252" for source in november.get("sources", [])),
+            "expected the archive's November rent document", november)
+    october = session.chat("А за октябрь?", november["run_id"])
+    require(october["status"] == "complete" and "не найден" in october["answer"].lower(),
+            "expected October search to return no rent payment", october)
+    require(not any(source.get("id") == "20095252" for source in october.get("sources", [])),
+            "October must not reuse November's document", october)
+    require(any(step.get("operation") == "bank_read:get_transactions"
+                and str(step.get("step_id", "")).startswith(f"{october['run_id']}-s")
+                for step in october.get("trace", [])),
+            "expected a fresh bank request for the follow-up", october)
+    report("transaction-period-follow-up", october)
+
     empty = session.chat("Найди платёж за аренду за ноябрь 2020")
     require(empty["status"] == "complete" and "не найден" in empty["answer"].lower(),
             "expected a dated search to return no payments", empty)
