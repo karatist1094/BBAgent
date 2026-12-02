@@ -92,6 +92,48 @@ class FakeCheckpoint1ScenariosTest {
     }
 
     @Test
+    void amountFirstPaymentClarifiesOnlyUnresolvedDetailsAndKeepsTheOriginalAmount() throws Exception {
+        String original = "переведи 1300 рублей оо ромашка";
+        String rubles = "Вы указали рубли. Уточните валюту платежа: BYN или RUB?";
+        for (String message : List.of(original, "переведи 1300 рублей ооо ромашка",
+                "переведи 1300 BYN рублей ооо ромашка", "Пожалуйста, переведи 1300 белорусских рублей компании ООО Ромашка")) {
+            mvc.perform(step(minimalRequest("run_cp1-s1", message, "bank_read", "clarify", "answer", "draft")))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.arguments.operation").value("find_counterparty"))
+                    .andExpect(jsonPath("$.arguments.filters.query").value(org.hamcrest.Matchers.equalToIgnoringCase("ООО Ромашка")));
+        }
+
+        ObjectNode request = mapper.readTree(minimalRequest("run_cp1-s2", original, "bank_read", "clarify", "answer", "draft")).asObject();
+        request.withArray("history").addObject().put("role", "user").put("content", original);
+        request.withArray("history").addObject().put("role", "step").put("content", "Поиск")
+                .put("step_id", "run_cp1-s1");
+        request.withArray("observations").addObject().put("id", "obs_cp").put("kind", "counterparty_candidates")
+                .put("command_id", "cmd-run_cp1-s1").putArray("candidates").addObject()
+                .put("id", "cp_romashka").put("name", "ООО Ромашка");
+        mvc.perform(step(request.toString())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("clarify"))
+                .andExpect(jsonPath("$.arguments.question").value(rubles));
+
+        request.withArray("history").remove(1);
+        request.withArray("history").addObject().put("role", "assistant").put("content", rubles);
+        request.withArray("history").addObject().put("role", "user").put("content", "BYN");
+        request.withArray("history").addObject().put("role", "assistant").put("content", "Укажите назначение платежа.");
+        request.withArray("history").addObject().put("role", "user").put("content", "За услуги");
+        request.put("message", "За услуги").put("step_id", "run_cp1-s3");
+        request.withArray("history").addObject().put("role", "step").put("content", "Остаток")
+                .put("step_id", "run_cp1-s2");
+        request.withArray("observations").addObject().put("id", "obs_balance").put("kind", "balance")
+                .put("command_id", "cmd-run_cp1-s2").putObject("balance")
+                .put("account_id", "acc_byn").put("currency", "BYN").put("available", "3000.00");
+        mvc.perform(step(request.toString())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("draft"))
+                .andExpect(jsonPath("$.arguments.counterparty_id").value("cp_romashka"))
+                .andExpect(jsonPath("$.arguments.amount").value("1300.00"))
+                .andExpect(jsonPath("$.arguments.currency").value("BYN"))
+                .andExpect(jsonPath("$.arguments.purpose").value("За услуги"));
+    }
+
+    @Test
     void datedSearchUsesTheSameReadOnlyWorkflowAsLiveMode() throws Exception {
         mvc.perform(step(minimalRequest("dated_search", "Найди платёж за аренду за ноябрь 2020",
                         "bank_read", "answer", "clarify", "draft")))

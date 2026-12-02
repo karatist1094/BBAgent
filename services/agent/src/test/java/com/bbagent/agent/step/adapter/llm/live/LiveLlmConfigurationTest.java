@@ -6,7 +6,6 @@ import com.bbagent.agent.step.application.port.LlmPrompt;
 import com.bbagent.agent.step.application.port.LlmRawOutput;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.jackson.autoconfigure.JacksonAutoConfiguration;
@@ -24,17 +23,16 @@ class LiveLlmConfigurationTest {
             .withConfiguration(AutoConfigurations.of(JacksonAutoConfiguration.class))
             .withUserConfiguration(LiveLlmConfiguration.class, FakeLlmClient.class);
 
-    @ParameterizedTest
-    @CsvSource({
-            "openrouter-smoke, 127.0.0.1, true",
-            "openrouter-smoke, 0.0.0.0, false",
-            "live, 127.0.0.1, false",
-            "'live,openrouter-smoke', 127.0.0.1, false"
-    })
-    void enablesExternalSmokeOnlyInTheLoopbackSmokeProfile(String profiles, String address, boolean enabled) {
-        baseRunner.withPropertyValues("spring.profiles.active=" + profiles, "server.address=" + address)
-                .run(context -> assertThat(context.getBean(LiveLlmProperties.class).isSyntheticSmokeProfile())
-                        .isEqualTo(enabled));
+    @Test
+    void openRouterProviderPinsTheExternalEndpoint() {
+        baseRunner.withPropertyValues("agent.llm.base-url=https://override.invalid/v1",
+                        "agent.llm.allowed-hosts=override.invalid")
+                .run(context -> {
+                    var properties = context.getBean(LiveLlmProperties.class);
+                    assertThat(properties.getBaseUrl()).isEqualTo("https://openrouter.ai/api/v1");
+                    assertThat(properties.getAllowedHosts()).containsExactly("openrouter.ai:443");
+                    assertThat(properties.isAllowOpenRouter()).isTrue();
+                });
     }
 
     @ParameterizedTest
@@ -60,11 +58,11 @@ class LiveLlmConfigurationTest {
 
                     LiveLlmProperties properties = context.getBean(LiveLlmProperties.class);
                     assertThat(properties.getProvider()).isEqualTo("fake");
-                    assertThat(properties.getBaseUrl()).isEqualTo("http://localhost:11434/v1");
+                    assertThat(properties.getBaseUrl()).isEqualTo("https://openrouter.ai/api/v1");
                     assertThat(properties.getModel()).isEqualTo("fake-model");
                     assertThat(properties.getApiKey()).isEmpty();
                     assertThat(properties.getTimeoutMs()).isEqualTo(5000L);
-                    assertThat(properties.getAllowedHosts()).containsExactly("localhost", "127.0.0.1");
+                    assertThat(properties.getAllowedHosts()).containsExactly("openrouter.ai:443");
                 });
     }
 
@@ -76,12 +74,12 @@ class LiveLlmConfigurationTest {
             assertThat(context).doesNotHaveBean(FakeLlmClient.class);
 
             LiveLlmProperties properties = context.getBean(LiveLlmProperties.class);
-            assertThat(properties.getProvider()).isEqualTo("openai-compatible");
-            assertThat(properties.getBaseUrl()).isEqualTo("http://localhost:11434/v1");
-            assertThat(properties.getModel()).isEqualTo("local-model");
+            assertThat(properties.getProvider()).isEqualTo("openrouter");
+            assertThat(properties.getBaseUrl()).isEqualTo("https://openrouter.ai/api/v1");
+            assertThat(properties.getModel()).isEqualTo("qwen/qwen3.5-9b");
             assertThat(properties.getApiKey()).isEmpty();
-            assertThat(properties.getTimeoutMs()).isEqualTo(30_000L);
-            assertThat(properties.getAllowedHosts()).containsExactly("localhost", "127.0.0.1");
+            assertThat(properties.getTimeoutMs()).isEqualTo(24_000L);
+            assertThat(properties.getAllowedHosts()).containsExactly("openrouter.ai:443");
         });
     }
 

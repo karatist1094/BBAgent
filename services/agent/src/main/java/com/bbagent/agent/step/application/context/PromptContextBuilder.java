@@ -20,12 +20,24 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 public final class PromptContextBuilder {
 
     private static final Pattern UNTRUSTED_OPEN_TAG_PATTERN = Pattern.compile(
             "(?i)<(untrusted_|user_message|step_context|system)"
+    );
+    private static final Set<String> MODEL_FIELDS = Set.of(
+            "id", "kind", "source", "accounts", "account_id", "name", "display_name", "label",
+            "candidates", "candidate_id", "counterparty_id", "balance", "available", "currency",
+            "transactions", "transaction_id", "document", "document_id", "payment_id", "amount",
+            "date", "date_from", "date_to", "direction", "cursor", "next_cursor", "forecast", "forecast_id",
+            "forecast_amount", "projected_balance", "shortfall", "status", "target_date", "horizon_days",
+            "rejection", "rule_id", "rule_version", "severity", "rules", "version", "title", "excerpt",
+            "available_amount", "requested_amount", "deficit_amount", "bank_operation", "missing_fields",
+            "remaining_balance", "projected_available", "draft", "draft_id", "draft_version",
+            "pre_balance", "post_balance", "calculation_date"
     );
 
     private final ObjectMapper objectMapper;
@@ -81,10 +93,12 @@ public final class PromptContextBuilder {
         List<String> allowedActions = copyNonNullStrings(request.getAllowedActions());
         List<HistoryItem> history = request.getHistory() == null ? List.of() : request.getHistory();
         List<Observation> observations = request.getObservations() == null ? List.of() : request.getObservations();
-        List<String> observationIds = extractObservationIds(observations);
-        ArrayNode observationData = scrubItemsToArray(observations);
+        List<Observation> contextObservations = tokenizePii && observations.size() > 5
+                ? observations.subList(observations.size() - 5, observations.size()) : observations;
+        List<String> observationIds = extractObservationIds(contextObservations);
+        ArrayNode observationData = scrubItemsToArray(contextObservations);
         if (tokenizePii) {
-            // Register bank-supplied names before processing chat or repeated names in other observations.
+            observationData = (ArrayNode) minimize(observationData);
             piiTokenizer.tokenizeNode(observationData, tokenMap);
         }
 
@@ -92,8 +106,12 @@ public final class PromptContextBuilder {
         String rawMessage = secretScrubber.scrubText(request.getMessage() == null ? "" : request.getMessage());
         String maybeTokenizedMessage = tokenizePii ? piiTokenizer.tokenizeText(rawMessage, tokenMap) : rawMessage;
         String sanitizedMessage = escapePlainTextBreakouts(maybeTokenizedMessage);
-        ArrayNode historyData = scrubItemsToArray(history);
-        String historyJson = serializeJsonSafely(tokenizePii ? piiTokenizer.tokenizeNode(historyData, tokenMap) : historyData);
+        ArrayNode historyData = tokenizePii ? JsonNodeFactory.instance.arrayNode() : scrubItemsToArray(history);
+        if (tokenizePii) {
+            history.reversed().stream().filter(item -> item != null && item.getAction() != null)
+                    .limit(3).toList().reversed().forEach(item -> historyData.addObject().put("action", item.getAction()));
+        }
+        String historyJson = serializeJsonSafely(historyData);
         String observationsJson = serializeJsonSafely(tokenizePii
                 ? piiTokenizer.tokenizeNode(observationData, tokenMap) : observationData);
 
@@ -136,6 +154,24 @@ public final class PromptContextBuilder {
     }
 
     public record TokenizedPrompt(LlmPrompt prompt, PiiTokenizer.TokenMap tokenMap) {
+    }
+
+    private JsonNode minimize(JsonNode value) {
+        if (value.isObject()) {
+            ObjectNode cleaned = JsonNodeFactory.instance.objectNode();
+            value.properties().stream().filter(entry -> MODEL_FIELDS.contains(entry.getKey()))
+                    .forEach(entry -> cleaned.set(entry.getKey(), minimize(entry.getValue())));
+            return cleaned;
+        }
+        if (value.isArray()) {
+            ArrayNode cleaned = JsonNodeFactory.instance.arrayNode();
+            value.valueStream().limit(10).forEach(item -> cleaned.add(minimize(item)));
+            return cleaned;
+        }
+        if (value.isString() && value.asText().length() > 900) {
+            return JsonNodeFactory.instance.stringNode(value.asText().substring(0, 900));
+        }
+        return value;
     }
 
     private ObjectNode buildStepContextNode(

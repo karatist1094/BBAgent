@@ -29,6 +29,14 @@ from backend.app import (
 from backend.db import PG_SCHEMA_SQL, PostgresWebStore, normalize_pg_dsn
 
 
+def test_bank_signature_rejection_surfaces_the_bank_message():
+    response = httpx.Response(422, json={
+        "status": 422, "error": "Unprocessable Entity", "code": "INVALID_OTP",
+        "message": "Неверный одноразовый код",
+    })
+    assert web_app._extract_bank_error(response, "Проверьте полномочия") == "Неверный одноразовый код"
+
+
 def test_redirect_login_requires_state_uses_pkce_and_issues_secure_cookie(monkeypatch):
     monkeypatch.setattr(web_app, "OIDC_AUTH_URL", "https://id.example.test/oidc/auth")
     monkeypatch.setattr(web_app, "OIDC_REDIRECT_URI", "https://app.example.test/auth/callback")
@@ -477,7 +485,7 @@ def test_voice_transcribe_validation_and_proxy():
             return False
 
         async def post(self, url, files=None, headers=None):
-            assert headers["X-BBAgent-Audio-Scope"] == "bank-local"
+            assert "X-Request-ID" in headers
             req = httpx.Request("POST", url)
             return httpx.Response(200, json={"text": "Проверь баланс", "language": "ru", "duration_ms": 840}, request=req)
 
@@ -491,7 +499,7 @@ def test_voice_transcribe_validation_and_proxy():
         assert ok.json() == {"text": "Проверь баланс", "language": "ru", "duration_ms": 840}
 
     def handle_stream(request):
-        assert request.headers["X-BBAgent-Audio-Scope"] == "bank-local"
+        assert "X-Request-ID" in request.headers
         assert request.headers["Accept"] == "application/x-ndjson"
         return httpx.Response(200, json={"text": "Проверь баланс"})
 

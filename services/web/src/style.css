@@ -328,4 +328,5 @@ footer > .error { margin-bottom: 8px; }
 .mx-entry .status[data-mx-status="RJCT"] { background: var(--error-container); color: var(--error); }
 .mx-entry .status:is([data-mx-status="PDNG"], [data-mx-status="PART"]) { background: #ffdf9e; color: #3d2c00; }
 .mx-warning { color: var(--error); }
+.recipient-warning { background: #fff3cd; color: #694b00; border: 1px solid #e6c45b; border-radius: 8px; padding: 10px 12px; }
 .voice-preview { margin-block: 4px 8px; padding-inline-start: 10px; border-inline-start: 2px solid var(--outline); }

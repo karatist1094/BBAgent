@@ -19,6 +19,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
 from app.errors import BankError
+from app.mx.domain import utc_text
 from app.mx.engine import MxEngine
 
 ROOT = Path(__file__).resolve().parent
@@ -538,7 +539,7 @@ class BankStore:
                     1,
                     1,
                     str(attrs.get("COMMON_COLUMNS_DOC_DATE", self._seed["as_of"])),
-                    attrs.get("COMMON_COLUMNS_DATE_RECEIVED"),
+                    None,
                 ),
             )
             if int(doc.get("status", {}).get("id", 0)) == STATUS_EXECUTED["id"]:
@@ -1651,7 +1652,7 @@ class BankStore:
 
     def _document_dict(self, row: dict[str, Any]) -> dict[str, Any]:
         attrs = json.loads(row["attributes"])
-        return {
+        response = {
             "id": int(row["id"]),
             "docType": row["doc_type"],
             "attributes": [{"enumName": key, "value": attrs[key]} for key in sorted(attrs)],
@@ -1661,6 +1662,10 @@ class BankStore:
             "serviceType": row["service_type"],
             "isFavorite": bool(row["is_favorite"]),
         }
+        if row.get("signed_at") and json.loads(row["signatures"]):
+            signed_at = datetime.fromisoformat(row["signed_at"]).astimezone(UTC)
+            response["signed_at"] = utc_text(signed_at)
+        return response
 
     def _parse_doc_date(self, value: Any) -> date | None:
         if not value:

@@ -1,18 +1,19 @@
-name: bbagent-external-smoke
-
 services:
-  voice_openrouter_smoke:
-    build:
-      context: ./services/voice
+  agent:
+    networks: !override [step-api, model-egress]
     environment:
-      VOICE_PROVIDER: openrouter
-      VOICE_ALLOW_EXTERNAL_SMOKE: ${VOICE_ALLOW_EXTERNAL_SMOKE:-false}
-      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:?Set OPENROUTER_API_KEY for synthetic smoke testing}
-      OPENROUTER_STT_MODEL: ${OPENROUTER_STT_MODEL:-openai/whisper-large-v3}
-    ports:
-      - "127.0.0.1:${VOICE_SMOKE_PORT:-8004}:8000"
-    networks:
-      - external_smoke
+      SPRING_PROFILES_ACTIVE: openrouter
+      AGENT_LLM_PROVIDER: openrouter
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:?Set the OpenRouter API key}
+      AGENT_VERIFIER_MODE: ${AGENT_VERIFIER_MODE:-SELECTIVE}
+  knowledge:
+    environment:
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:?Set the OpenRouter API key}
+      SEARCH_MODE: ${KNOWLEDGE_SEARCH_MODE:-hybrid}
+  web:
+    environment:
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:?Set the OpenRouter API key}
 
 networks:
-  external_smoke:
+  model-egress:
+    driver: bridge

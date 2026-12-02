@@ -8,7 +8,7 @@ import os
 import re
 import secrets
 import time
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -69,6 +69,7 @@ VOICE_URL = os.getenv("BBAGENT_VOICE_URL", "http://voice:8000/transcribe").strip
 VOICE_URL = VOICE_URL.rstrip("/")
 if not VOICE_URL.endswith("/transcribe"):
     VOICE_URL += "/transcribe"
+VOICE_SPEECH_URL = VOICE_URL.removesuffix("/transcribe") + "/speech"
 COOKIE = "bbagent_bank" if BROKERS else "bbagent"
 OIDC_COOKIE = "__Host-bbagent_oidc"
 OIDC_AUTH_URL = os.getenv("BBAGENT_OIDC_AUTH_URL", "").strip()
@@ -133,6 +134,7 @@ FINAL_BANK_STATUSES = frozenset({
     "CREDITED", "RETURNED", "REJECTED", "CANCELLED", "EXECUTED",
     "Исполнен", "Зачислен", "Возвращён", "Отклонён", "Отменён",
 })
+SIGN_TRACE_OPERATIONS = frozenset({"POST /sign", "POST /sign rejected"})
 REJECTED_BANK_STATUSES = frozenset({"REJECTED", "Отклонён", "Отклонен"})
 UNSIGNED_BANK_STATUS_IDS = frozenset({17000, 17010, 17015})
 UNSIGNED_BANK_STATUS_NAMES = frozenset({
@@ -205,6 +207,8 @@ def _extract_bank_error(response: httpx.Response, fallback: str) -> str:
         error = payload.get("error")
         if isinstance(error, dict) and isinstance(error.get("message"), str) and error["message"].strip():
             return error["message"].strip()
+        if isinstance(payload.get("code"), str) and isinstance(payload.get("message"), str) and payload["message"].strip():
+            return payload["message"].strip()
         if isinstance(payload.get("detail"), str) and payload["detail"].strip():
             return payload["detail"].strip()
     return fallback
@@ -299,6 +303,9 @@ def normalize_run_updated(current: dict, data: dict, event_time: str | None = No
             payment["document_id"] = str(doc_id_raw)
         if card.get("min_balance") is not None:
             payment["min_balance"] = str(card["min_balance"])
+        for field in ("recipient_account", "recipient_account_check", "created_at"):
+            if field in card:
+                payment[field] = card[field]
     elif isinstance(data.get("payment"), dict):
         payment = data["payment"]
 
@@ -405,10 +412,10 @@ def normalize_run_updated(current: dict, data: dict, event_time: str | None = No
 
     if "trace" in data and payment is not None and payment["id"] == (current.get("payment") or {}).get("id"):
         trace = updated.get("trace") or []
-        decision_ids = {step.get("decision_id") for step in trace if step.get("operation") == "POST /sign"}
+        decision_ids = {step.get("decision_id") for step in trace if step.get("operation") in SIGN_TRACE_OPERATIONS}
         local_signatures = [
             step for step in current.get("trace", [])
-            if step.get("operation") == "POST /sign" and step.get("decision_id") not in decision_ids
+            if step.get("operation") in SIGN_TRACE_OPERATIONS and step.get("decision_id") not in decision_ids
         ]
         if local_signatures:
             updated["trace"] = trace + local_signatures
@@ -826,7 +833,7 @@ async def voice_transcribe(request: Request):
             res = await client.post(
                 VOICE_URL,
                 files={"file": ("voice", content, content_type)},
-                headers={"X-Request-ID": req_id, "X-BBAgent-Audio-Scope": "bank-local"},
+                headers={"X-Request-ID": req_id},
             )
     except httpx.TimeoutException:
         logger.warning("Voice upstream timed out bytes=%d mime=%s", len(content), content_type)
@@ -866,7 +873,6 @@ async def _voice_events(content: bytes, content_type: str, req_id: str):
                 "POST", VOICE_URL, files={"file": ("voice", content, content_type)},
                 headers={
                     "X-Request-ID": req_id,
-                    "X-BBAgent-Audio-Scope": "bank-local",
                     "Accept": "application/x-ndjson",
                 },
             ) as response,
@@ -990,14 +996,6 @@ async def events(run_id: str, request: Request, after: int = -1):
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
-async def _close_speech(process: asyncio.subprocess.Process):
-    if process.returncode is None:
-        with suppress(ProcessLookupError):
-            process.kill()
-    # Drain any buffered stdout before waiting for the transport to close.
-    await asyncio.shield(process.communicate())
-
-
 @app.get("/runs/{run_id}/speech")
 @limiter.limit("12/minute")
 async def run_speech(run_id: str, request: Request):
@@ -1006,40 +1004,16 @@ async def run_speech(run_id: str, request: Request):
     text = data.get("answer")
     if data["status"] in {"working", "submitting"} or not isinstance(text, str) or not text.strip():
         raise HTTPException(409, "Ответ ещё не готов к озвучиванию.")
-    process = None
     try:
-        process = await asyncio.create_subprocess_exec(
-            "espeak-ng", "-b", "1", "-v", "ru", "-s", "180", "--stdout", "--stdin",
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-        )
-        process.stdin.write(text[:4000].encode("utf-8"))
-        await asyncio.wait_for(process.stdin.drain(), 5)
-        process.stdin.close()
-        first = await asyncio.wait_for(process.stdout.read(16_384), 5)
-        if not first:
-            raise OSError("Speech synthesizer returned no audio")
-    except (OSError, TimeoutError, NotImplementedError) as exc:
-        if process is not None:
-            await _close_speech(process)
+        async with httpx.AsyncClient(timeout=VOICE_TIMEOUT, trust_env=False) as client:
+            response = await client.post(VOICE_SPEECH_URL, json={"text": text[:4000]})
+            response.raise_for_status()
+            if response.headers.get("content-type") != "audio/mpeg" or not response.content:
+                raise ValueError("Invalid voice service audio")
+    except (httpx.HTTPError, ValueError) as exc:
         logger.warning("Speech synthesis failed type=%s", type(exc).__name__)
         raise HTTPException(503, "Озвучивание ответа временно недоступно.") from None
-    except asyncio.CancelledError:
-        if process is not None:
-            await _close_speech(process)
-        raise
-
-    async def stream_speech():
-        try:
-            yield first
-            while chunk := await asyncio.wait_for(process.stdout.read(32_768), 5):
-                yield chunk
-        finally:
-            await _close_speech(process)
-
-    return StreamingResponse(
-        stream_speech(), media_type="audio/wav",
-        headers={"Cache-Control": "private, no-store", "X-Accel-Buffering": "no"},
-    )
+    return Response(response.content, media_type="audio/mpeg", headers={"Cache-Control": "private, no-store"})
 
 
 class Version(BaseModel):
@@ -1170,6 +1144,8 @@ def _commit_sign_outcome(actor, row, payment_id: str, version: int, decision: st
             "outcome": outcome["bank_status"],
             "at": outcome.get("signed_at") or outcome.get("confirmed_at"),
             "decision_id": decision,
+            "actor_id": str(actor["actor"]),
+            "draft_version": version,
         }
     ]
     if BROKERS:
@@ -1203,6 +1179,7 @@ async def challenge(
     payment_id: str,
     body: Version,
     request: Request,
+    result: Response,
     idempotency_key: str | None = Header(default=None),
     x_request_id: str | None = Header(default=None),
 ):
@@ -1251,7 +1228,9 @@ async def challenge(
         except httpx.HTTPError:
             raise HTTPException(502, "Не удалось запросить SMS. Повторите попытку.")
     STORE.upsert_challenge(payment_id, actor["id"], body.version, token, expires)
-    return {"token": token, "expires_in": 180, "demo_code": "420156" if not BROKERS else None}
+    result.headers["Cache-Control"] = "no-store"
+    demo_code = "420156" if not BROKERS else os.getenv("BBAGENT_SYNTHETIC_OTP_CODE", "").strip()
+    return {"token": token, "expires_in": 180, "demo_code": demo_code if re.fullmatch(r"[0-9]{6}", demo_code) else None}
 
 
 @app.post("/payments/{payment_id}/confirm")
@@ -1322,8 +1301,15 @@ async def confirm(
                 if response.status_code in (400, 401, 403, 404, 409, 422):
                     STORE.delete_challenges(payment_id)
                     STORE.delete_decision(payment_id, body.version)
-                    replace(row, data)
                     msg = _extract_bank_error(response, "Банк отклонил подпись. Проверьте полномочия и запросите новый код.")
+                    trace = data.get("trace", []) + [{
+                        "operation": "POST /sign rejected",
+                        "outcome": msg,
+                        "at": now(),
+                        "decision_id": decision,
+                        "draft_version": body.version,
+                    }]
+                    replace(row, data | {"trace": trace})
                     status_code = 403 if response.status_code in (401, 403) else 409 if response.status_code == 409 else 422
                     raise HTTPException(status_code, msg)
                 response.raise_for_status()
@@ -1337,9 +1323,11 @@ async def confirm(
                 if _is_unsigned_bank_doc(doc):
                     STORE.delete_decision(payment_id, body.version)
                     replace(row, data)
+                    timed_out = isinstance(exc, httpx.TimeoutException)
                     raise HTTPException(
-                        504 if isinstance(exc, httpx.TimeoutException) else 502,
-                        "Банк не ответил вовремя, документ не подписан. Повторите подтверждение.",
+                        504 if timed_out else 502,
+                        "Банк не ответил вовремя. Документ не подписан. Повторите подтверждение."
+                        if timed_out else "Банк вернул ошибку. Документ не подписан. Повторите подтверждение.",
                     )
                 outcome = _extract_sign_outcome(doc, decision)
                 STORE.delete_challenges(payment_id)

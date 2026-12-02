@@ -1,6 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { startVoicePreview } from './voicePreview';
 import './style.css';
 
 type Session = { csrf: string; demo: boolean; can_sign: boolean; balance: string | null };
@@ -8,6 +7,8 @@ type Payment = {
   id: string; version: number; recipient: string; account: string; purpose: string;
   amount: string; fee: string; total: string; currency: string;
   document_id?: string; min_balance?: string;
+  recipient_account?: string; created_at?: string;
+  recipient_account_check?: { status: 'NO_HISTORY' | 'UNCHANGED' | 'CHANGED'; previous_account?: string; source_document_id?: string };
 };
 type MxReceipt = { id?: string; type?: string; message_type?: string; status?: string; at?: string; reason?: string; stage?: string; receipt_id?: string };
 type ReconciliationEntry = { status: string; at?: string; note?: string };
@@ -23,9 +24,10 @@ type BankResult = AccountBalance & {
 type SourceItem = {
   id: string; type?: string; label?: string; recipient?: string; date?: string;
   amount?: string; currency?: string; purpose?: string; step_id?: string; operation?: string;
+  version?: string; source_ref?: string;
 };
 type ChoiceItem = { id?: string; label: string; message?: string };
-type TraceStep = { step_id?: string; operation: string; outcome: string; status?: string; at?: string };
+type TraceStep = { step_id?: string; operation: string; outcome: string; status?: string; at?: string; actor_id?: string };
 type Forecast = {
   currency: string; balance: string; incoming: string; outgoing: string; expected: string;
   horizon: string; balance_date?: string; target_date?: string;
@@ -284,7 +286,8 @@ function PaymentCard({ run, payment, session, refresh }: { run: Run; payment: Pa
   const base = '/payments/' + encodeURIComponent(payment.id);
   const fields: [string, string][] = [
     ['Получатель', payment.recipient],
-    ['Счёт', payment.account],
+    ...(payment.recipient_account ? [['Счёт получателя', payment.recipient_account] as [string, string]] : []),
+    ['Счёт списания', payment.account],
     ['Назначение', payment.purpose],
     ['Сумма', money(payment.amount, payment.currency)],
     ['Комиссия', money(payment.fee, payment.currency)],
@@ -299,6 +302,9 @@ function PaymentCard({ run, payment, session, refresh }: { run: Run; payment: Pa
   const nextStep = run.next_step ?? run.bank_result?.next_step;
   const mxReceipts = run.bank_result?.receipts ?? run.bank_result?.mx_events ?? [];
   const reconHistory = run.bank_result?.reconciliation_history ?? [];
+  const accountCheck = payment.recipient_account_check;
+  const signature = run.trace?.slice().reverse().find(step => step.operation === 'POST /sign');
+  const signatureRejection = run.trace?.slice().reverse().find(step => step.operation === 'POST /sign rejected');
 
   async function act(action: () => Promise<void>) {
     setBusy(true); setError('');
@@ -316,11 +322,27 @@ function PaymentCard({ run, payment, session, refresh }: { run: Run; payment: Pa
   }, [error, active, challenge]);
 
   return <section className="payment" data-status={run.status} aria-label="Карточка платежа">
-    <div className="cardhead"><strong>Платёж</strong><span className="status" role="status">{run.bank_status ?? (
+    <div className="cardhead"><strong>Платёж</strong><span className="status" role="status">{active ? runLabels[run.status] : run.bank_status ?? (
       runLabels[run.status] ?? 'Статус уточняется'
     )}</span></div>
     <div className="money-summary"><span>{active ? 'К списанию с комиссией' : 'Сумма платежа с комиссией'}</span><strong>{money(payment.total, payment.currency)}</strong></div>
     <dl>{fields.map(([label, value]) => <React.Fragment key={label}><dt>{label}</dt><dd>{value}</dd></React.Fragment>)}</dl>
+    {accountCheck?.status === 'CHANGED' && <p className="recipient-warning">
+      Счёт получателя отличается от предыдущего. Подтвердите новые реквизиты у контрагента по известному вам номеру телефона.
+    </p>}
+    <details className="mx-details">
+      <summary>Объяснить платёж</summary>
+      {payment.created_at && <p>Черновик создан {formatTimestamp(payment.created_at)}.</p>}
+      <p>Получатель в банковском документе · {payment.recipient}</p>
+      {payment.document_id && <p>Банковский документ №{payment.document_id}</p>}
+      {accountCheck?.status === 'NO_HISTORY' && <p>В истории клиента ещё нет исполненных платежей этому получателю.</p>}
+      {accountCheck?.status === 'UNCHANGED' && <p>Счёт совпадает со счётом из предыдущего исполненного платежа.</p>}
+      {accountCheck?.status === 'CHANGED' && <p>Проверка обнаружила смену счёта. Предыдущий счёт · {accountCheck.previous_account}</p>}
+      {accountCheck?.source_document_id && <p>Документ для сравнения №{accountCheck.source_document_id}</p>}
+      {signature?.actor_id && <p>Подтверждение отправил подписант №{signature.actor_id}{signature.at ? ' · ' + formatTimestamp(signature.at) : ''}.</p>}
+      {signatureRejection && <p>Последняя ошибка подписи · {signatureRejection.outcome}</p>}
+      {active && <p>Черновик ожидает подтверждения.</p>}
+    </details>
     {documentDate && <p className="hint">Дата документа: {formatTimestamp(documentDate)}</p>}
     {signedAt && <p className="hint">Подписан {formatTimestamp(signedAt)}</p>}
     {!signedAt && run.confirmed_at && <p className="hint">Ответ на подпись получен {formatTimestamp(run.confirmed_at)}</p>}
@@ -414,11 +436,8 @@ function App() {
   const [voiceRetry, setVoiceRetry] = useState<Blob>();
   const [partialVoice, setPartialVoice] = useState('');
   const [voiceStage, setVoiceStage] = useState<VoiceStage>('uploading');
-  const voicePreview = useRef<() => void>(null);
   const [spokenRun, setSpokenRun] = useState<string>();
   const [speechLoading, setSpeechLoading] = useState(false);
-  const [localVoice, setLocalVoice] = useState<SpeechSynthesisVoice>();
-  const speech = useRef<SpeechSynthesisUtterance | null>(null);
   const speechAudio = useRef<HTMLAudioElement | null>(null);
   const animatedRuns = useRef(new Set<string>());
   const fileInput = useRef<HTMLInputElement>(null);
@@ -444,30 +463,12 @@ function App() {
 
   useEffect(() => () => {
     window.clearTimeout(recordingTimeout.current);
-    voicePreview.current?.();
     if (mediaRecorder.current) mediaRecorder.current.onstop = null;
     microphone.current?.getTracks().forEach(track => track.stop());
     speechAudio.current?.pause();
   }, []);
-  useEffect(() => {
-    if (!('speechSynthesis' in window)) return;
-    const synth = window.speechSynthesis;
-    function loadVoice() {
-      setLocalVoice(synth.getVoices().find(voice => voice.localService && /^ru\b/i.test(voice.lang.replace('_', '-'))));
-    }
-    loadVoice();
-    synth.addEventListener('voiceschanged', loadVoice);
-    return () => {
-      synth.removeEventListener('voiceschanged', loadVoice);
-      if (speech.current) synth.cancel();
-    };
-  }, []);
 
   function stopSpeech() {
-    if (speech.current) {
-      speech.current = null;
-      window.speechSynthesis.cancel();
-    }
     if (speechAudio.current) {
       const audio = speechAudio.current;
       speechAudio.current = null;
@@ -485,46 +486,22 @@ function App() {
     if (wasPlaying) return;
     setSpokenRun(run.run_id);
     setSpeechLoading(true);
-    if (!localVoice) {
-      const audio = new Audio('/runs/' + encodeURIComponent(run.run_id) + '/speech');
-      speechAudio.current = audio;
-      const finished = () => {
-        if (speechAudio.current === audio) stopSpeech();
-      };
-      const failed = () => {
-        if (speechAudio.current !== audio) return;
-        finished();
-        setError('Не удалось озвучить ответ.');
-      };
-      audio.onended = finished;
-      audio.onerror = failed;
-      audio.onplaying = () => {
-        if (speechAudio.current === audio) setSpeechLoading(false);
-      };
-      void audio.play().catch(failed);
-      return;
-    }
-    const utterance = new SpeechSynthesisUtterance(run.answer);
-    utterance.voice = localVoice;
-    utterance.lang = localVoice.lang;
-    utterance.rate = 1.08;
+    const audio = new Audio('/runs/' + encodeURIComponent(run.run_id) + '/speech');
+    speechAudio.current = audio;
     const finished = () => {
-      if (speech.current !== utterance) return;
-      speech.current = null;
-      setSpokenRun(undefined);
-      setSpeechLoading(false);
+      if (speechAudio.current === audio) stopSpeech();
     };
-    utterance.onend = finished;
-    utterance.onstart = () => {
-      if (speech.current === utterance) setSpeechLoading(false);
-    };
-    utterance.onerror = () => {
-      if (speech.current !== utterance) return;
+    const failed = () => {
+      if (speechAudio.current !== audio) return;
       finished();
       setError('Не удалось озвучить ответ.');
     };
-    speech.current = utterance;
-    window.speechSynthesis.speak(utterance);
+    audio.onended = finished;
+    audio.onerror = failed;
+    audio.onplaying = () => {
+      if (speechAudio.current === audio) setSpeechLoading(false);
+    };
+    void audio.play().catch(failed);
   }
 
   function merge(next: Run) {
@@ -707,8 +684,6 @@ function App() {
       };
       recorder.onstop = () => {
         window.clearTimeout(recordingTimeout.current);
-        voicePreview.current?.();
-        voicePreview.current = null;
         stream.getTracks().forEach(track => track.stop());
         microphone.current = null;
         mediaRecorder.current = null;
@@ -722,8 +697,6 @@ function App() {
       };
       mediaRecorder.current = recorder;
       recorder.start();
-      const track = stream.getAudioTracks()[0];
-      if (track) voicePreview.current = startVoicePreview(track, setPartialVoice);
       recordingTimeout.current = window.setTimeout(() => {
         if (recorder.state === 'recording') recorder.stop();
       }, 59_000);
@@ -742,7 +715,13 @@ function App() {
     if (!session || busy || recording || requestingMicrophone || transcribing || recognizingDocument || !message.trim()) return;
     const independentRequest = prompts.some(prompt => prompt.message === message) ||
       /^(?:сколько денег|(?:проверь|покажи) баланс|найди (?:операцию|платёж|последн)|хватит ли денег|спиши|списать|удали|заплати|оплати|переведи|(?:нужно|надо|хочу) перевести|повтори (?:последний )?плат[её]ж (?:ООО|ИП|ЗАО|ОАО|ЧУП|УП|за))/iu.test(message.trim());
-    const continuation = parent ?? (independentRequest ? undefined : latest);
+    const lastRun = runs.at(-1);
+    const explanation = /^\s*(?:почему|объясни|поясни)/iu;
+    const lastRequest = runs.slice(firstInDialog).reverse().find(run => !explanation.test(run.message ?? ''));
+    const continuation = parent ?? (independentRequest ? undefined
+      : lastRun?.message && explanation.test(lastRun.message) && !explanation.test(message)
+        ? lastRequest?.run_id ?? latest
+        : latest);
     if (!retry.current || retry.current.message !== message || retry.current.continuation !== continuation) {
       retry.current = { message, continuation, key: crypto.randomUUID() };
     }
@@ -835,6 +814,11 @@ function App() {
                 {source.amount != null ? money(source.amount, source.currency ?? 'BYN') : ''}
               </p>}
               {source.purpose && <p>{source.purpose}</p>}
+              {source.type === 'transaction' && <button type="button" className="plain" disabled={busy}
+                onClick={() => void send(`Объясни операцию ${source.id}`, run.run_id)}>Объяснить операцию</button>}
+              {source.type === 'rule' && (source.version || source.source_ref) && <p className="hint">
+                {[source.version && `${source.id} · версия ${source.version}`, source.source_ref].filter(Boolean).join(' · ')}
+              </p>}
               {(source.operation || source.step_id) && <p className="hint">
                 {source.operation && <span>Операция: {source.operation} </span>}
                 {source.step_id && <button type="button" className="text-button source-link" onClick={() => {

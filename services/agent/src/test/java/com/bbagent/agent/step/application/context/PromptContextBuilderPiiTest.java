@@ -150,8 +150,8 @@ class PromptContextBuilderPiiTest {
                 """, StepRequest.class);
 
         assertThat(new PromptContextBuilder(mapper, true).build(request).contextPayload())
-                .contains("<IBAN_1>", "<UNP_", "<PERSONAL_ID_1>", "<PASSPORT_1>", "<ADDRESS_1>", "<CP_NAME_1>",
-                        "[EXCLUDED]", "[REFERENCE]", "500.00", "cp_001")
+                .contains("<IBAN_1>", "<UNP_", "<CP_NAME_1>", "[REFERENCE]", "cp_001")
+                .doesNotContain("<PERSONAL_ID_1>", "<PASSPORT_1>", "<ADDRESS_1>", "500.00")
                 .doesNotContain("BY13 NBRB", "AB1234567", "190123456", "MP 1234567", "1234567A123AB4",
                         "Адрес тестовый", "ООО Синтетика", "638201", "cardSecurityCode", "<IBAN_99>");
     }

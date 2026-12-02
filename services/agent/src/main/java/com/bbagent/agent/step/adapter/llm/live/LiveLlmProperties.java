@@ -14,9 +14,11 @@ import java.util.List;
 public class LiveLlmProperties {
 
     private String provider = "openai-compatible";
-    private String baseUrl = "http://localhost:11434/v1";
+    private String role = "executor";
+    private int maxInputUnits = 24000;
+    private String baseUrl = "https://openrouter.ai/api/v1";
     private String chatCompletionsPath = "/chat/completions";
-    private String model = "local-model";
+    private String model = "qwen/qwen3.5-9b";
     private String apiKey = "";
     private String authHeaderName = "Authorization";
     private String authScheme = "Bearer";
@@ -33,6 +35,16 @@ public class LiveLlmProperties {
 
     void setSyntheticSmokeProfile(boolean syntheticSmokeProfile) {
         this.syntheticSmokeProfile = syntheticSmokeProfile;
+    }
+
+    public void enableOpenRouter() {
+        setBaseUrl("https://openrouter.ai/api/v1");
+        setAllowedHosts(List.of("openrouter.ai:443"));
+        setChatCompletionsPath("/chat/completions");
+        setAuthHeaderName("Authorization");
+        setAuthScheme("Bearer");
+        setAllowOpenRouter(true);
+        setSyntheticSmokeProfile(true);
     }
 
     public double resolvedTemperature() {
